@@ -758,13 +758,128 @@ function showReceipt(id) {
     <button class="btn" style="margin-top:14px" onclick="printReceipt('${id}')">🖨️ Imprimir / salvar PDF</button>
     <div class="row" style="margin-top:8px">
       <button class="btn sec" onclick="copyReceipt('${id}')">Copiar texto</button>
-      ${navigator.share ? `<button class="btn sec" onclick="shareReceipt('${id}')">Compartilhar</button>` : ""}
+      <button class="btn sec" onclick="shareReceipt('${id}')">📷 Compartilhar foto</button>
     </div>
     <button class="btn sec" style="margin-top:8px" onclick="closeSheet()">Fechar</button>`);
 }
 function printReceipt(id) { const s = db.services.find(x => x.id === id); $("#print-area").innerHTML = receiptHTML(s); window.print(); }
 async function copyReceipt(id) { const s = db.services.find(x => x.id === id); try { await navigator.clipboard.writeText(receiptText(s)); toast("Recibo copiado 📋"); } catch (e) { toast("Não consegui copiar"); } }
-async function shareReceipt(id) { const s = db.services.find(x => x.id === id); try { await navigator.share({ title: "Recibo — JOART Marcenaria", text: receiptText(s) }); } catch (e) {} }
+function wrapLines(ctx, text, maxWidth) {
+  const words = String(text || "").split(/\s+/).filter(Boolean);
+  if (!words.length) return [""];
+  const lines = []; let line = "";
+  for (const w of words) {
+    const test = line ? line + " " + w : w;
+    if (ctx.measureText(test).width > maxWidth && line) { lines.push(line); line = w; }
+    else line = test;
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+async function receiptImageBlob(s) {
+  const st = db.settings, saldo = s.totalCents - s.receivedCents;
+  const W = 1080, PAD = 84, CW = W - PAD * 2;
+  const measure = document.createElement("canvas").getContext("2d");
+  const F = (weight, size) => `${weight} ${size}px system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif`;
+  let logo = null;
+  if (st.logo) {
+    try {
+      logo = new Image();
+      await new Promise((res, rej) => { logo.onload = res; logo.onerror = rej; logo.src = st.logo; });
+      if (logo.decode) { try { await logo.decode(); } catch (e) {} }
+    } catch (e) { logo = null; }
+  }
+  const logoH = logo ? Math.min(300, 440 * logo.naturalHeight / Math.max(1, logo.naturalWidth)) : 0;
+  const logoW = logo ? logoH * logo.naturalWidth / Math.max(1, logo.naturalHeight) : 0;
+  measure.font = F(800, 54);
+  const nameLines = wrapLines(measure, st.businessName || "JOART Marcenaria", CW);
+  const contact = [st.phone || "", st.address || ""].filter(Boolean).join(" · ");
+  measure.font = F(500, 34);
+  const contactLines = contact ? wrapLines(measure, contact, CW) : [];
+  const rows = [
+    ["Cliente", clientName(s.clientId) || s.clientName || ""],
+    ["Serviço", s.description || ""],
+    ["Data", fmtDate(s.date)],
+    ["Valor total", money(s.totalCents)],
+    [`Recebido${s.paymentMethod ? " (" + s.paymentMethod + ")" : ""}`, money(s.receivedCents)],
+    ["Saldo", saldo > 0 ? money(saldo) : "Pago ✓"]
+  ].map(([label, value]) => {
+    measure.font = F(700, 38);
+    return { label, lines: wrapLines(measure, value, CW * 0.58) };
+  });
+  measure.font = F(500, 34);
+  const noteLines = s.notes ? wrapLines(measure, s.notes, CW) : [];
+  let H = PAD;
+  if (logo) H += logoH + 24;
+  H += nameLines.length * 66;
+  if (contactLines.length) H += 10 + contactLines.length * 44;
+  H += 44 + 58 + 30;
+  for (const r of rows) H += Math.max(1, r.lines.length) * 50 + 26;
+  if (noteLines.length) H += 26 + noteLines.length * 44;
+  if (st.responsible) H += 110 + 44;
+  H += PAD;
+  const canvas = document.createElement("canvas");
+  canvas.width = W; canvas.height = Math.ceil(H);
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, W, canvas.height);
+  ctx.strokeStyle = "#dddddd"; ctx.lineWidth = 3;
+  ctx.strokeRect(18, 18, W - 36, canvas.height - 36);
+  ctx.fillStyle = "#111111"; ctx.textBaseline = "top";
+  let y = PAD;
+  if (logo) { ctx.drawImage(logo, (W - logoW) / 2, y, logoW, logoH); y += logoH + 24; }
+  ctx.textAlign = "center"; ctx.font = F(800, 54);
+  for (const l of nameLines) { ctx.fillText(l, W / 2, y); y += 66; }
+  if (contactLines.length) {
+    y += 10; ctx.fillStyle = "#555555"; ctx.font = F(500, 34);
+    for (const l of contactLines) { ctx.fillText(l, W / 2, y); y += 44; }
+    ctx.fillStyle = "#111111";
+  }
+  y += 44; ctx.font = F(800, 50); ctx.fillText("R E C I B O", W / 2, y); y += 58 + 30;
+  for (const r of rows) {
+    const rowH = Math.max(1, r.lines.length) * 50;
+    ctx.textAlign = "left"; ctx.font = F(500, 38); ctx.fillStyle = "#333333";
+    ctx.fillText(r.label, PAD, y + 4);
+    ctx.textAlign = "right"; ctx.font = F(700, 38); ctx.fillStyle = "#111111";
+    r.lines.forEach((l, i) => ctx.fillText(l, W - PAD, y + i * 50 + 4));
+    y += rowH + 13;
+    ctx.strokeStyle = "#cccccc"; ctx.lineWidth = 2; ctx.setLineDash([9, 8]);
+    ctx.beginPath(); ctx.moveTo(PAD, y); ctx.lineTo(W - PAD, y); ctx.stroke(); ctx.setLineDash([]);
+    y += 13;
+  }
+  if (noteLines.length) {
+    y += 26; ctx.textAlign = "center"; ctx.fillStyle = "#555555"; ctx.font = F(500, 34);
+    for (const l of noteLines) { ctx.fillText(l, W / 2, y); y += 44; }
+    ctx.fillStyle = "#111111";
+  }
+  if (st.responsible) {
+    y += 96; ctx.strokeStyle = "#111111"; ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.moveTo(W / 2 - 240, y); ctx.lineTo(W / 2 + 240, y); ctx.stroke();
+    y += 14; ctx.textAlign = "center"; ctx.font = F(600, 36);
+    ctx.fillText(st.responsible, W / 2, y);
+  }
+  return new Promise((res, rej) => canvas.toBlob(b => b ? res(b) : rej(new Error("canvas")), "image/png"));
+}
+async function shareReceipt(id) {
+  const s = db.services.find(x => x.id === id); if (!s) return;
+  try {
+    toast("Gerando foto do recibo… 📷");
+    const blob = await receiptImageBlob(s);
+    const slug = (clientName(s.clientId) || s.clientName || "cliente").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "cliente";
+    const file = new File([blob], `recibo-${slug}.png`, { type: "image/png" });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      await navigator.share({ files: [file], title: "Recibo — JOART Marcenaria" });
+    } else {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob); a.download = file.name;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+      toast("Foto do recibo baixada 📷");
+    }
+  } catch (e) {
+    if (e && e.name === "AbortError") return;
+    toast("Não consegui gerar a foto do recibo");
+  }
+}
 
 document.querySelectorAll("#bottom-nav button").forEach(b => b.onclick = () => {
   const next = b.dataset.tab;
