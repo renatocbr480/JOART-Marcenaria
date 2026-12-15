@@ -33,7 +33,7 @@ header.top h1{font-size:22px;margin:0;letter-spacing:-.4px}
 .item:last-child{border-bottom:0}.grow{flex:1;min-width:0}
 .title{font-weight:700}.meta{font-size:13px;color:var(--muted);margin-top:2px;overflow-wrap:anywhere}
 .badge{display:inline-block;font-size:11px;font-weight:800;padding:3px 9px;border-radius:99px;background:#e7f2e7;color:var(--dark);text-transform:uppercase;letter-spacing:.4px}
-.badge.warn{background:#fef3c7;color:var(--amber)}.badge.red{background:#fdecea;color:var(--red)}.badge.blue{background:#e3ecfd;color:#1d4ed8}
+.badge.warn{background:#fef3c7;color:var(--amber)}.badge.red{background:#fdecea;color:var(--red)}.badge.blue{background:#e3ecfd;color:#1d4ed8}.badge.purple{background:#ede9fe;color:#6d28d9}
 .badge.pay-paid{background:#dcf2dc;color:#1e6b24}.badge.pay-none{background:#fdecea;color:var(--red)}.badge.pay-part{background:#ffedd5;color:#c2410c}.badge.pay-zero{background:#eceff1;color:#546e7a}
 .tags{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:5px}
 .clientname{font-weight:850;color:var(--ink)}
@@ -293,8 +293,8 @@ async function startApp() {
   showApp(); render(hadCache);
 }
 /* ---------- Telas ---------- */
-const statusLabel = { orcamento: "Orçamento", producao: "Em produção", entregue: "Entregue" };
-const statusBadge = s => s === "entregue" ? "badge" : s === "producao" ? "badge blue" : "badge warn";
+const statusLabel = { orcamento: "Orçamento", producao: "Em produção", pronto: "Pronto", entregue: "Entregue" };
+const statusBadge = s => s === "entregue" ? "badge" : s === "pronto" ? "badge purple" : s === "producao" ? "badge blue" : "badge warn";
 function paymentBadge(s) {
   const total = s.totalCents || 0, rec = s.receivedCents || 0, saldo = total - rec;
   if (total <= 0) return `<span class="badge pay-zero">Sem valor</span>`;
