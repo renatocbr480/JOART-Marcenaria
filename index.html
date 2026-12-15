@@ -131,8 +131,15 @@ const firebaseConfig = {
       appId: "1:833694130926:web:f6bf540fd2e8e7345a89ff",
       measurementId: "G-QGWTPPQ2Q6"
     }
-firebase.initializeApp(firebaseConfig);
-const auth = firebase.auth();
+/* Offline de verdade: guarda a casca do aplicativo no aparelho */
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("./sw.js").catch(() => {});
+  });
+}
+const hasFirebase = typeof firebase !== "undefined" && !!firebase.auth;
+if (hasFirebase) firebase.initializeApp(firebaseConfig);
+const auth = hasFirebase ? firebase.auth() : null;
 const FOLDER_NAME = "JOART Marcenaria";
 const FILE_NAME = "joart-dados.json";
 const OWNER_EMAIL = "renatocbr480@gmail.com"; // dono da pasta/dados: todo mundo usa a pasta dele
@@ -174,6 +181,7 @@ function showApp() {
 /* ---------- Login Google + token do Drive ---------- */
 function provider() { const p = new firebase.auth.GoogleAuthProvider(); p.addScope("https://www.googleapis.com/auth/drive"); return p; }
 async function signIn() {
+  if (!auth) { toast("Sem internet agora — os dados salvos neste aparelho continuam disponíveis."); showReconnect(true); return; }
   $("#login-msg").textContent = "Abrindo o login do Google…";
   try {
     const res = auth.currentUser ? await auth.currentUser.reauthenticateWithPopup(provider()) : await auth.signInWithPopup(provider());
@@ -183,10 +191,11 @@ async function signIn() {
 }
 function setToken(t) { if (!t) return; accessToken = t; tokenExp = Date.now() + 50 * 60 * 1000; localStorage.setItem("joart-token", t); localStorage.setItem("joart-token-exp", String(tokenExp)); sessionStorage.removeItem("joart-token"); sessionStorage.removeItem("joart-token-exp"); }
 async function freshToken() {
+  if (!auth || !auth.currentUser) throw new Error("Sem conexão para reconectar agora.");
   const res = await auth.currentUser.reauthenticateWithPopup(provider());
   setToken(res.credential && res.credential.accessToken);
 }
-auth.onAuthStateChanged(async u => {
+if (auth) auth.onAuthStateChanged(async u => {
   if (!u) { if (!db) showLogin(); return; }
   if (db && user && user.email && u.email && user.email !== u.email) {
     db = null; folderId = fileId = loadedModified = null; folderLink = ""; folderOwnerEmail = ""; dirtyLocal = false; setPending(false);
@@ -299,7 +308,7 @@ async function saveNow() {
       method: "PATCH", headers: { "Content-Type": "application/json; charset=UTF-8" }, body: JSON.stringify(db)
     });
     loadedModified = f.modifiedTime; dirtyLocal = false; setPending(false); cacheSave(); showReconnect(false); savebar("Salvo no Drive ✓", "ok");
-  } catch (e) { savebar("Erro ao salvar: " + e.message, "err"); }
+  } catch (e) { setPending(true); cacheSave(); showReconnect(true); savebar("Sem sincronizar agora — alterações guardadas neste aparelho e enviadas quando a conexão voltar.", "err"); }
   finally { saving = false; if (dirtyWhileSaving) { dirtyWhileSaving = false; scheduleSave(); } }
 }
 function scheduleSave() { dirtyLocal = true; cacheSave(); clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 900); }
@@ -324,6 +333,7 @@ async function checkRemoteUpdates() {
   } catch (e) { /* sem rede/token: tenta de novo no próximo ciclo */ }
   finally { checkingRemote = false; }
 }
+window.addEventListener("online", () => { if (pendingSync && tokenValid() && db && fileId) saveNow(); else checkRemoteUpdates(); });
 function startSyncPolling() {
   if (syncTimer) return;
   syncTimer = setInterval(checkRemoteUpdates, 15000);
@@ -902,8 +912,9 @@ document.querySelectorAll("#bottom-nav button").forEach(b => b.onclick = () => {
       localStorage.removeItem("joart-cache"); setPending(false); dirtyLocal = false;
     } else if (c && c.db && c.user) {
       db = c.db; folderId = c.folderId; fileId = c.fileId; folderLink = c.folderLink || ""; folderOwnerEmail = c.folderOwnerEmail || ""; loadedModified = c.loadedModified;
-      user = c.user; normalize(); showApp(); render();
-      if (tokenValid()) savebar("Sincronizando com o Drive…"); else showReconnect(true);
+      user = c.user; normalize(); showApp(); render(); startSyncPolling();
+      if (!navigator.onLine) { showReconnect(true); savebar("Sem internet — mostrando os dados salvos neste aparelho.", "err"); }
+      else if (tokenValid()) savebar("Sincronizando com o Drive…"); else showReconnect(true);
     }
   } catch (e) {}
 })();
