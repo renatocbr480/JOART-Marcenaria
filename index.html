@@ -1187,6 +1187,43 @@ function normalizePurchases(dbObj) {
 function purchaseTotalCents(p) {
   return (p.items || []).reduce((a, i) => a + (i.totalCents || 0), 0);
 }
+function purNormUnit(u) {
+  const t = String(u || "").trim().toLowerCase();
+  const map = { cx: "caixa", und: "un", pc: "un", "pç": "un", pct: "pacote", lt: "lata", l: "lata", m: "metro" };
+  return map[t] || t || "un";
+}
+function purGuessCategory(name, categories) {
+  const n = purNormText(name);
+  const rules = [
+    [/\bfita de borda\b/, "Fita de Borda"],
+    [/\b(parafuso|bucha)\b/, "Parafusos"],
+    [/\b(cavilha|tapa furo|passa fio)\b/, "Acessórios de Montagem"],
+    [/\b(corredica|dobradica|kit porta|suporte|trilho|perfil|pe conico|fechadura|puxador)\b/, "Ferragens"],
+    [/\b(cola|thiner|tiner|solvente|verniz|selador)\b/, "Químicos"],
+    [/\b(mdf|compensado|madeira|pinus|cedro|angelim)\b/, "MDFs e Madeiras"]
+  ];
+  for (const [re, cat] of rules) {
+    if (re.test(n) && (categories || []).some(c => purNormText(c) === purNormText(cat))) {
+      return (categories || []).find(c => purNormText(c) === purNormText(cat));
+    }
+  }
+  return "";
+}
+function purFindSimilar(purchases, draft, excludeId) {
+  const total = (draft.items || []).reduce((a, i) => a + (i.totalCents || 0), 0);
+  if (!total) return null;
+  const supplier = purNormText(draft.supplier);
+  const names = new Set((draft.items || []).map(i => purNormText(i.name)).filter(Boolean));
+  for (const p of purchases || []) {
+    if (excludeId && p.id === excludeId) continue;
+    if ((p.date || "") !== (draft.date || "")) continue;
+    if (purchaseTotalCents(p) !== total) continue;
+    const sameSupplier = supplier && purNormText(p.supplier) === supplier;
+    const sameItem = (p.items || []).some(i => names.has(purNormText(i.name)));
+    if (sameSupplier || sameItem) return p;
+  }
+  return null;
+}
 function purNormText(s) {
   return String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
     .replace(/(\d),(\d)/g, "$1.$2").replace(/[^a-z0-9.]+/g, " ").replace(/\s+/g, " ").trim();
@@ -1307,7 +1344,7 @@ function parseReceiptText(text) {
     if (name.length < 3 || !/[A-Za-zÀ-ÿ]/.test(name)) continue;
     if (junk.test(name)) continue;
     if (!(itemTotal > 0) || qty > 100000) continue;
-    items.push({ name: name.slice(0, 80), qty, unit: unit === "und" || unit === "pc" || unit === "pç" ? "un" : unit, unitCents, totalCents: itemTotal });
+    items.push({ name: name.slice(0, 80), qty, unit: purNormUnit(unit), unitCents, totalCents: itemTotal });
   }
   const sane = totalCents > 0 ? items.filter(i => i.totalCents <= totalCents * 1.5) : items;
   return { items: sane, totalCents, date, supplier };
@@ -1429,6 +1466,10 @@ async function purSave() {
     unitCents: i.unitCents || 0, totalCents: i.totalCents || 0
   }));
   if (!items.length) return toast("Adicione pelo menos um item com nome");
+  if (!pur.id) {
+    const similar = purFindSimilar(db.purchases, { date: pur.date || todayISO(), supplier: pur.supplier, items }, null);
+    if (similar && !confirm("Já existe uma compra parecida no histórico: " + (similar.supplier || "Compra") + ", " + purDateLabel(similar) + ", " + money(purchaseTotalCents(similar)) + (similar.importedAt ? " (já importada pro estoque)" : "") + ".\n\nSalvar mesmo assim? Se for o mesmo comprovante registrado duas vezes, importar as duas duplica o estoque.")) return;
+  }
   const attachments = pur.attachments.map(a => ({ ...a }));
   for (const nf of pur.newFiles) {
     pendingAttachmentFiles[nf.localId] = nf.file;
@@ -1698,7 +1739,7 @@ function purOpenImport(id) {
     purchaseId: id, force,
     choices: (p.items || []).map((it, itemIndex) => {
       const match = findStockMatch(it.name, db.stock);
-      return { itemIndex, dest: match ? match.id : "__new", category: db.categories[0] || "", location: "", unit: it.unit || "un" };
+      return { itemIndex, dest: match ? match.id : "__new", category: purGuessCategory(it.name, db.categories), location: "", unit: purNormUnit(it.unit) };
     })
   };
   openSheet("", purImportHTML);
@@ -1726,9 +1767,10 @@ function purImportHTML() {
           <option value="__skip" ${c.dest === "__skip" ? "selected" : ""}>Não importar este item</option>
           ${stockSorted.map(s => `<option value="${s.id}" ${c.dest === s.id ? "selected" : ""}>${esc(s.name)} (tem ${esc(fmtQty(s))} ${esc(s.unit)})</option>`).join("")}
         </select>
+        ${destItem && purNormUnit(it.unit) !== purNormUnit(destItem.unit) ? `<p class="meta">⚠️ <b>Unidade diferente:</b> a compra está em <b>${esc(purNormUnit(it.unit))}</b> e o estoque conta em <b>${esc(destItem.unit)}</b>. A quantidade comprada vai somar direto, sem converter — confira se é isso mesmo (ex.: caixa de parafuso × unidade).</p>` : ""}
         ${destItem ? `<p class="meta">Vai somar ${esc(String(it.qty).replace(".", ","))} em <b>${esc(destItem.name)}</b>: ${esc(fmtQty(destItem))} → ${esc(String(Math.round(((destItem.quantity || 0) + it.qty) * 1000) / 1000).replace(".", ","))} ${esc(destItem.unit)}${it.unitCents ? " · custo vira " + money(it.unitCents) + "/" + esc(destItem.unit) : ""}</p>` : ""}
         ${c.dest === "__new" ? `<div class="pur-item-grid" style="grid-template-columns:1fr 1fr 1fr">
-          <div><label>Categoria</label><select onchange="purImportSet(${i},'category',this.value)">${opts(db.categories, c.category)}</select></div>
+          <div><label>Categoria</label><select onchange="purImportSet(${i},'category',this.value)"><option value="" ${c.category ? "" : "selected"}>— escolha —</option>${opts(db.categories, c.category)}</select></div>
           <div><label>Localização</label><select onchange="purImportSet(${i},'location',this.value)"><option value="">— sem local —</option>${opts(db.locations, c.location)}</select></div>
           <div><label>Unidade</label><select onchange="purImportSet(${i},'unit',this.value)">${opts([...new Set([c.unit || "un", "un", "chapa", "caixa", "rolo", "tubo", "lata", "metro", "pacote", "kg", "par"])], c.unit || "un")}</select></div>
         </div>` : ""}
@@ -1739,6 +1781,14 @@ function purImportHTML() {
 }
 function purImportConfirm() {
   const p = (db.purchases || []).find(x => x.id === purImport.purchaseId); if (!p) return;
+  const semCategoria = purImport.choices.filter(c => c.dest === "__new" && !c.category);
+  if (semCategoria.length) return toast("Escolha a categoria do(s) item(ns) novo(s) antes de importar");
+  const unidadeDiferente = purImport.choices.filter(c => {
+    const it = (p.items || [])[c.itemIndex];
+    const dest = db.stock.find(x => x.id === c.dest);
+    return it && dest && purNormUnit(it.unit) !== purNormUnit(dest.unit);
+  });
+  if (unidadeDiferente.length && !confirm("Tem item com unidade diferente da do estoque (ex.: compra em caixa, estoque em unidade). A quantidade vai somar sem converter. Importar mesmo assim?")) return;
   const result = applyPurchaseImport(db, p, purImport.choices, {
     force: purImport.force, now: new Date().toISOString(),
     by: user ? (user.displayName || user.email) : "", newId: uid
