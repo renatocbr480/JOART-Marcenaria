@@ -998,8 +998,8 @@ function cpResultHTML() {
 function cpServiceLabel(s) { return (clientName(s.clientId) || s.clientName || "Cliente") + " — " + s.description; }
 function vCorte() {
   const plans = [...(db.cutPlans || [])].sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
-  const stockOptions = db.stock.filter(i => i.unit === "chapa" || /mdf|madeira|compensado/i.test(i.category + " " + i.name));
-  const stockList = stockOptions.length ? stockOptions : db.stock;
+  const normCat = s => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLowerCase().replace(/\s+/g, " ");
+  const stockList = db.stock.filter(i => normCat(i.category) === "mdfs e madeiras");
   const services = [...db.services].sort((a, b) => (b.date || "").localeCompare(a.date || ""));
   $("#view").innerHTML = `
     <div class="row" style="align-items:center"><button class="btn sec small noflex" onclick="tab='inicio';render()">← Início</button>
@@ -1018,8 +1018,9 @@ function vCorte() {
       <select onchange="cpSet('serviceId',this.value)"><option value="">— sem vínculo —</option>
         ${services.map(s => `<option value="${s.id}" ${s.id === cp.serviceId ? "selected" : ""}>${esc(cpServiceLabel(s))}</option>`).join("")}</select>
       <label>Puxar chapas do estoque (opcional)</label>
-      <select onchange="cpStock(this.value)"><option value="">— informar manualmente —</option>
-        ${stockList.map(i => `<option value="${i.id}" ${i.id === cp.stockItemId ? "selected" : ""}>${esc(i.name)} — ${esc(fmtQty(i))} ${esc(i.unit)} em estoque</option>`).join("")}</select>
+      ${stockList.length ? `<select onchange="cpStock(this.value)"><option value="">— informar manualmente —</option>
+        ${stockList.map(i => `<option value="${i.id}" ${i.id === cp.stockItemId ? "selected" : ""}>${esc(i.name)} — ${esc(fmtQty(i))} ${esc(i.unit)} em estoque</option>`).join("")}</select>`
+        : `<p class="meta">Nenhum item na categoria <b>MDFs e Madeiras</b> no estoque. Cadastre as chapas nessa categoria ou informe a quantidade manualmente abaixo.</p>`}
       ${cp.stockName ? `<p class="meta">Quantidade puxada de <b>${esc(cp.stockName)}</b>. O estoque não é baixado automaticamente.</p>` : ""}
       <div class="grid2">
         <div><label>Largura da chapa (cm)</label><input inputmode="decimal" value="${esc(cp.sheetW)}" oninput="cpSet('sheetW',this.value)"></div>
