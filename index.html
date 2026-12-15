@@ -81,6 +81,7 @@ h2.sec{font-size:18px;margin:22px 0 4px}
 .cp-piece{padding:12px 14px}.cp-piece-grid{display:grid;grid-template-columns:1fr 1fr 74px;gap:10px}
 .cp-check{display:flex;align-items:center;gap:9px;font-size:14px;color:var(--ink);margin-top:12px}
 .cp-check input{width:20px;height:20px;flex:none;accent-color:var(--green)}
+.pur-item-grid{display:grid;grid-template-columns:64px 1fr 1fr 1fr;gap:8px}
 .cp-alert{background:#fdecea;color:var(--red);border-radius:12px;padding:11px 12px;margin-top:12px;font-size:14px}
 .cp-sheet{margin:14px 0}.cp-sheet-title{font-weight:750;margin:0 0 6px;color:var(--dark)}
 @media print{body>*{display:none!important}#print-area{display:block!important}}
@@ -292,7 +293,7 @@ async function loadData(guardRemote) {
 }
 function normalize() {
   db.settings = db.settings || {}; db.categories = db.categories || []; db.locations = db.locations || [];
-  db.clients = db.clients || []; db.services = db.services || []; db.stock = db.stock || []; db.cutPlans = db.cutPlans || [];
+  db.clients = db.clients || []; db.services = db.services || []; db.stock = db.stock || []; db.cutPlans = db.cutPlans || []; normalizePurchases(db);
 }
 function isEditingNow() {
   if (document.querySelector("[data-editing]")) return true;
@@ -341,7 +342,7 @@ async function checkRemoteUpdates() {
   } catch (e) { /* sem rede/token: tenta de novo no próximo ciclo */ }
   finally { checkingRemote = false; }
 }
-window.addEventListener("online", () => { if (pendingSync && tokenValid() && db && fileId) saveNow(); else checkRemoteUpdates(); });
+window.addEventListener("online", () => { if (pendingSync && tokenValid() && db && fileId) saveNow(); else checkRemoteUpdates(); if (tokenValid()) uploadPendingAttachments(); });
 function startSyncPolling() {
   if (syncTimer) return;
   syncTimer = setInterval(checkRemoteUpdates, 15000);
@@ -402,8 +403,8 @@ function render(keepScroll) {
   if (!db) return;
   const y = keepScroll ? window.scrollY : 0;
   $("#hdr-logo").src = db.settings.logo || "";
-  document.querySelectorAll("#bottom-nav button").forEach(b => b.classList.toggle("on", b.dataset.tab === tab));
-  ({ inicio: vInicio, servicos: vServicos, clientes: vClientes, estoque: vEstoque, ajustes: vAjustes, corte: vCorte })[tab]();
+  document.querySelectorAll("#bottom-nav button").forEach(b => b.classList.toggle("on", b.dataset.tab === tab || (tab === "compras" && b.dataset.tab === "estoque")));
+  ({ inicio: vInicio, servicos: vServicos, clientes: vClientes, estoque: vEstoque, ajustes: vAjustes, corte: vCorte, compras: vCompras })[tab]();
   window.scrollTo(0, y);
 }
 function vInicio() {
@@ -526,6 +527,7 @@ function vEstoque() {
       <button class="btn" onclick="editStock()">+ Novo item</button>
       ${low.length ? `<button class="btn sec" onclick="copyBuyList()">📋 Lista de compras (${low.length})</button>` : ""}
     </div>
+    <button class="btn sec" style="margin-top:10px" onclick="openCompras()">🧾 Histórico de compras${(db.purchases || []).length ? " (" + db.purchases.length + ")" : ""}</button>
     <div class="meta" id="stock-total" style="margin:12px 2px 0;font-size:14px"></div>
     <div class="card">${list.length ? list.map(i => {
       const falta = i.minQuantity > 0 && i.quantity <= i.minQuantity;
@@ -673,6 +675,7 @@ function closeSheet() {
 window.addEventListener("popstate", () => {
   if (suppressPop) { suppressPop = false; return; }
   if (sheetStack.length) { sheetStack.pop(); renderSheet(); if (!sheetStack.length) applyPendingRemoteUpdate(); return; }
+  if (tab === "compras") { tab = "estoque"; tabPushed = false; render(); return; }
   if (tab !== "inicio") { tab = "inicio"; tabPushed = false; render(); }
 });
 const opts = (list, sel) => list.map(v => `<option ${v === sel ? "selected" : ""}>${esc(v)}</option>`).join("");
@@ -1158,6 +1161,597 @@ async function shareCutPlan() {
   }
 }
 
+
+
+/* ---------- Estoque: Histórico de Compras ---------- */
+const PURCHASES_FOLDER = "Histórico de compras";
+const PUR_MAX_FILE = 100 * 1024 * 1024; // limite prático por anexo: 100 MB
+let pur = null;              // rascunho da compra em edição
+let purOcr = null;           // resultado da leitura da foto, em conferência
+let purImport = null;        // conferência da importação pro estoque
+let purchasesFolderId = null;
+let uploadingAttachments = false;
+const pendingAttachmentFiles = {}; // localId -> File (só nesta sessão; o registro pendente fica salvo)
+
+/*PUR-LOGIC-START*/
+/* Lógica pura (testável fora do navegador): interpretação do texto do
+   comprovante, casamento com o estoque e importação. */
+function normalizePurchases(dbObj) {
+  if (!Array.isArray(dbObj.purchases)) dbObj.purchases = [];
+  for (const p of dbObj.purchases) {
+    if (!Array.isArray(p.items)) p.items = [];
+    if (!Array.isArray(p.attachments)) p.attachments = [];
+  }
+  return dbObj.purchases;
+}
+function purchaseTotalCents(p) {
+  return (p.items || []).reduce((a, i) => a + (i.totalCents || 0), 0);
+}
+function purNormText(s) {
+  return String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+    .replace(/(\d),(\d)/g, "$1.$2").replace(/[^a-z0-9.]+/g, " ").replace(/\s+/g, " ").trim();
+}
+function purTokens(s) {
+  const stop = new Set(["de", "da", "do", "das", "dos", "e", "com", "para", "mm", "un", "und", "pc", "pç"]);
+  return purNormText(s).split(" ").map(t => t.replace(/\.0$/, "")).filter(t => t && !stop.has(t));
+}
+function findStockMatch(name, stock) {
+  const target = purNormText(name), tTokens = purTokens(name);
+  if (!target || !tTokens.length) return null;
+  const tNums = tTokens.filter(t => /\d/.test(t));
+  let best = null;
+  for (const item of stock || []) {
+    const cand = purNormText(item.name), cTokens = purTokens(item.name);
+    if (!cand || !cTokens.length) continue;
+    let score;
+    if (cand === target) score = 100;
+    else if (cand.includes(target) || target.includes(cand)) score = 90;
+    else {
+      const common = tTokens.filter(t => cTokens.includes(t)).length;
+      score = common ? (2 * common / (tTokens.length + cTokens.length)) * 85 : 0;
+    }
+    const cNums = cTokens.filter(t => /\d/.test(t));
+    if (tNums.length && cNums.length && tNums.join("|") !== cNums.join("|")) score = Math.min(score, 40);
+    if (!best || score > best.score) best = { item, score };
+  }
+  return best && best.score >= 55 ? best.item : null;
+}
+function applyPurchaseImport(dbObj, purchase, choices, opts) {
+  opts = opts || {};
+  if (purchase.importedAt && !opts.force) return { ok: false, reason: "already-imported" };
+  const active = (choices || []).filter(c => c && c.dest !== "__skip");
+  if (!active.length) return { ok: false, reason: "nothing-selected" };
+  let added = 0, created = 0;
+  for (const choice of active) {
+    const it = (purchase.items || [])[choice.itemIndex];
+    if (!it || !(it.qty > 0)) continue;
+    const costCents = it.unitCents > 0 ? it.unitCents
+      : (it.totalCents > 0 ? Math.round(it.totalCents / it.qty) : 0);
+    let target = choice.dest && choice.dest !== "__new"
+      ? (dbObj.stock || []).find(x => x.id === choice.dest) : null;
+    if (!target) {
+      target = {
+        id: opts.newId ? opts.newId() : "item-" + Math.random().toString(36).slice(2, 10),
+        name: it.name, category: choice.category || "", location: choice.location || "",
+        quantity: 0, unit: choice.unit || it.unit || "un", minQuantity: 0,
+        costCents: 0, note: "Criado pela importação de compra do histórico.",
+        createdBy: opts.by || "", createdAt: opts.now || ""
+      };
+      dbObj.stock.push(target); created++;
+    }
+    target.quantity = Math.round(((target.quantity || 0) + it.qty) * 1000) / 1000;
+    if (costCents > 0) target.costCents = costCents;
+    if (opts.by) target.updatedBy = opts.by;
+    if (opts.now) target.updatedAt = opts.now;
+    added++;
+  }
+  if (!added) return { ok: false, reason: "nothing-selected" };
+  purchase.importedAt = opts.now || new Date().toISOString();
+  purchase.importedBy = opts.by || "";
+  purchase.importCount = (purchase.importCount || 0) + 1;
+  return { ok: true, added, created };
+}
+function parseReceiptText(text) {
+  const moneyRe = /(?:R\$\s*)?(\d{1,3}(?:\.\d{3})+,\d{2}|\d+,\d{2})/g;
+  const toCents = s => Math.round(parseFloat(String(s).replace(/\./g, "").replace(",", ".")) * 100);
+  const lines = String(text || "").split(/\r?\n/).map(l => l.replace(/\s+/g, " ").trim()).filter(Boolean);
+  const junk = /^(cnpj|cpf|ie\b|inscri|endere|rua\b|av\.|avenida|tel|telefone|data\b|hora\b|cupom|nota fiscal|documento|consumidor|tribut|imposto|forma de pagamento|pagamento|troco|desconto|acrescimo|subtotal|valor pago|valor recebido|chave|protocolo|operador|obrigado|volte sempre|item\b.*(desc|qtd)|desc.*qtd|qtd\b.*(vl|valor)|codigo\b.*desc)/i;
+  let totalCents = 0, date = "", supplier = "";
+  const items = [];
+  for (const raw of lines) {
+    const line = raw.replace(/[|]/g, " ").replace(/\s+/g, " ").trim();
+    const dm = line.match(/\b(\d{2})\/(\d{2})\/(\d{4})\b/);
+    if (dm && !date) date = dm[3] + "-" + dm[2] + "-" + dm[1];
+    const amounts = [...line.matchAll(moneyRe)].map(m => toCents(m[1]));
+    if (/\btotal\b/i.test(line) && amounts.length && !/subtotal/i.test(line)) {
+      totalCents = amounts[amounts.length - 1]; continue;
+    }
+    if (!supplier && !amounts.length && /[A-Za-zÀ-ÿ]{3,}/.test(line) && !junk.test(line)
+        && !/comprovante|recibo|venda|orcamento|orçamento/i.test(line)) supplier = line.slice(0, 60);
+    if (!amounts.length || junk.test(line)) continue;
+    if (/subtotal|troco|desconto|acrescimo|valor pago|valor recebido/i.test(line)) continue;
+    // quantidade: "2 UN x 380,00", "2,000 UN X", "QTD 2", ou número antes da unidade
+    let qty = 0, unit = "";
+    // Todas as ocorrências "N UN x preço": a certa é a que tem unidade
+    // (senão "PARAFUSO 4,0X40" viraria quantidade 4). Sem unidade, a última.
+    const qMatches = [...line.matchAll(/(\d+(?:[.,]\d+)?)\s*(un|und|pc|pç|cx|caixa|chapa|rolo|kg|lt|l|m|par|pct|pacote|tubo|lata)?\s*[xX]\s*(?:R\$\s*)?\d/gi)];
+    const qm = qMatches.filter(m => m[2]).pop() || qMatches.pop();
+    if (qm) { qty = parseFloat(qm[1].replace(",", ".")); unit = (qm[2] || "").toLowerCase(); }
+    else {
+      const qm2 = line.match(/\bqtd\.?\s*[:.]?\s*(\d+(?:[.,]\d+)?)/i)
+        || line.match(/\b(\d+(?:[.,]\d+)?)\s+(un|und|pc|pç|cx|caixa|chapa|rolo|kg|lt|par|pct|pacote|tubo|lata)\b/i);
+      if (qm2) { qty = parseFloat(qm2[1].replace(",", ".")); unit = (qm2[2] || "").toLowerCase(); }
+    }
+    let unitCents = 0, itemTotal = 0;
+    if (amounts.length >= 2) { unitCents = amounts[amounts.length - 2]; itemTotal = amounts[amounts.length - 1]; }
+    else { itemTotal = amounts[0]; }
+    if (!qty && unitCents > 0 && itemTotal > 0) {
+      const ratio = itemTotal / unitCents;
+      qty = Math.abs(ratio - Math.round(ratio)) < 0.02 && ratio >= 1 && ratio <= 10000 ? Math.round(ratio) : 1;
+    }
+    if (!qty) qty = 1;
+    if (amounts.length === 1) { unitCents = Math.round(itemTotal / qty); }
+    if (qty > 0 && unitCents > 0 && amounts.length >= 2 && Math.abs(qty * unitCents - itemTotal) > Math.max(2, itemTotal * 0.02)) {
+      // valores não fecham: confia no total da linha e deriva o unitário
+      unitCents = Math.round(itemTotal / qty);
+    }
+    let name = line
+      .replace(moneyRe, " ")
+      .replace(/(\d+(?:[.,]\d+)?)\s*(un|und|pc|pç|cx|caixa|chapa|rolo|kg|lt|l|m|par|pct|pacote|tubo|lata)?\s*[xX]\b/gi, " ")
+      .replace(/\bqtd\.?\s*[:.]?\s*\d+(?:[.,]\d+)?/gi, " ")
+      .replace(/\s+\d+(?:[.,]\d+)?\s*$/, " ")
+      .replace(/^\d{1,6}\s+/, " ")
+      .replace(/\bR\$\b/gi, " ")
+      .replace(/[-–—:;,.]+\s*$/g, "")
+      .replace(/\s+/g, " ").trim();
+    if (name.length < 3 || !/[A-Za-zÀ-ÿ]/.test(name)) continue;
+    if (junk.test(name)) continue;
+    if (!(itemTotal > 0) || qty > 100000) continue;
+    items.push({ name: name.slice(0, 80), qty, unit: unit === "und" || unit === "pc" || unit === "pç" ? "un" : unit, unitCents, totalCents: itemTotal });
+  }
+  const sane = totalCents > 0 ? items.filter(i => i.totalCents <= totalCents * 1.5) : items;
+  return { items: sane, totalCents, date, supplier };
+}
+/*PUR-LOGIC-END*/
+
+function openCompras() {
+  if (tab !== "compras") {
+    if (!tabPushed) { try { history.pushState({ joartTab: "compras" }, ""); tabPushed = true; } catch (e) {} }
+    tab = "compras";
+  }
+  render();
+}
+const purDateLabel = p => fmtDate(p.date) || "Sem data";
+function vCompras() {
+  const list = [...(db.purchases || [])].sort((a, b) => (b.date || "").localeCompare(a.date || "") || (b.createdAt || "").localeCompare(a.createdAt || ""));
+  $("#view").innerHTML = `
+    <div class="row" style="align-items:center"><button class="btn sec small noflex" onclick="tab='estoque';render()">← Estoque</button>
+      <div class="grow"><div class="title" style="font-size:19px">🧾 Histórico de compras</div>
+      <div class="meta">Compras registradas, comprovantes e importação pro estoque</div></div></div>
+    <button class="btn" style="margin-top:12px" onclick="purEdit()">+ Nova compra</button>
+    <div class="card">${list.length ? list.map(p => `
+      <div class="item tapcard" title="Toque para abrir" onclick="purDetail('${p.id}')"><div class="grow">
+        <div class="title">${esc(p.supplier || "Compra")} <span class="pencil">✎</span></div>
+        <div class="meta">${purDateLabel(p)} · ${(p.items || []).length} item(ns) · ${money(purchaseTotalCents(p))}${(p.attachments || []).length ? " · 📎 " + p.attachments.length : ""}</div>
+        <div class="tags">${p.importedAt ? `<span class="badge pay-paid">Importada pro estoque</span>` : `<span class="badge warn">Só no histórico</span>`}${(p.attachments || []).some(a => a.pending) ? `<span class="badge red">Anexo pendente</span>` : ""}</div>
+      </div></div>`).join("") : '<p class="meta">Nenhuma compra registrada ainda. Toque em “+ Nova compra” para registrar a primeira — dá pra anexar a foto ou o PDF do comprovante.</p>'}</div>`;
+}
+const purBlankItem = () => ({ name: "", qty: 1, unit: "un", unitCents: 0, totalCents: 0 });
+function purEdit(id) {
+  const p = id ? (db.purchases || []).find(x => x.id === id) : null;
+  pur = p ? {
+      id: p.id, date: p.date || todayISO(), supplier: p.supplier || "", notes: p.notes || "",
+      items: (p.items && p.items.length ? p.items : [purBlankItem()]).map(x => ({ ...x })),
+      attachments: (p.attachments || []).map(x => ({ ...x })), newFiles: [],
+      importedAt: p.importedAt || ""
+    } : { id: null, date: todayISO(), supplier: "", notes: "", items: [purBlankItem()], attachments: [], newFiles: [], importedAt: "" };
+  openSheet("", purFormHTML);
+}
+function purSet(field, value) { if (pur) pur[field] = value; }
+function purItemSet(i, field, value) {
+  if (!pur || !pur.items[i]) return;
+  const it = pur.items[i];
+  if (field === "name" || field === "unit") it[field] = value;
+  else if (field === "qty") { it.qty = parseQty(value); it.totalCents = Math.round((it.qty || 0) * (it.unitCents || 0)); }
+  else if (field === "unitCents") { it.unitCents = parseMoney(value); it.totalCents = Math.round((it.qty || 0) * it.unitCents); }
+  else if (field === "totalCents") { it.totalCents = parseMoney(value); if (it.qty > 0) it.unitCents = Math.round(it.totalCents / it.qty); }
+  const totalEl = document.getElementById("pur-total");
+  if (totalEl) totalEl.textContent = money(pur.items.reduce((a, x) => a + (x.totalCents || 0), 0));
+  const rowTotal = document.getElementById("pur-item-total-" + i);
+  if (rowTotal && field !== "totalCents") rowTotal.value = it.totalCents ? (it.totalCents / 100).toFixed(2).replace(".", ",") : "";
+}
+function purAddItem() { pur.items.push(purBlankItem()); renderSheet(); }
+function purRemoveItem(i) { pur.items.splice(i, 1); if (!pur.items.length) pur.items.push(purBlankItem()); renderSheet(); }
+function purFormHTML() {
+  const units = ["un", "chapa", "caixa", "rolo", "tubo", "lata", "metro", "pacote", "kg", "par"];
+  return `<h2>${pur.id ? "Editar" : "Nova"} compra</h2>
+    ${pur.importedAt ? `<p class="meta" style="margin-top:6px">⚠️ Esta compra já foi importada pro estoque. Editar aqui não ajusta o estoque automaticamente.</p>` : ""}
+    <div class="grid2"><div><label>Data da compra</label><input type="date" value="${esc(pur.date)}" onchange="purSet('date',this.value)"></div>
+    <div><label>Fornecedor / loja (opcional)</label><input value="${esc(pur.supplier)}" placeholder="Ex.: Madeireira Central" oninput="purSet('supplier',this.value)"></div></div>
+    <button class="btn sec" style="margin-top:14px" onclick="document.getElementById('pur-ocr-input').click()">📷 Analisar foto do comprovante</button>
+    <input id="pur-ocr-input" type="file" accept="image/*" class="hidden" onchange="purOcrPick(this)">
+    <p class="meta">A leitura é automática, feita no próprio aparelho, e precisa ser conferida antes de confirmar. Foto nítida, reta e bem iluminada lê melhor. A foto também fica como anexo da compra.</p>
+    <div id="pur-ocr-status" class="meta" style="margin-top:6px"></div>
+    <h2 class="sec">Itens da compra</h2>
+    ${pur.items.map((it, i) => `<div class="card cp-piece">
+      <div class="row"><input class="grow" value="${esc(it.name)}" placeholder="Nome do item (ex.: MDF 15mm Branco)" oninput="purItemSet(${i},'name',this.value)">
+      <button class="btn danger small noflex" onclick="purRemoveItem(${i})" aria-label="Remover item">✕</button></div>
+      <div class="pur-item-grid">
+        <div><label>Qtd.</label><input inputmode="decimal" value="${esc(String(it.qty).replace(".", ","))}" oninput="purItemSet(${i},'qty',this.value)"></div>
+        <div><label>Unidade</label><select onchange="purItemSet(${i},'unit',this.value)">${opts([...new Set([it.unit || "un", ...units])], it.unit || "un")}</select></div>
+        <div><label>Preço unit. (R$)</label><input inputmode="decimal" placeholder="0,00" value="${it.unitCents ? (it.unitCents / 100).toFixed(2).replace(".", ",") : ""}" oninput="purItemSet(${i},'unitCents',this.value)"></div>
+        <div><label>Total do item (R$)</label><input id="pur-item-total-${i}" inputmode="decimal" placeholder="0,00" value="${it.totalCents ? (it.totalCents / 100).toFixed(2).replace(".", ",") : ""}" oninput="purItemSet(${i},'totalCents',this.value)"></div>
+      </div></div>`).join("")}
+    <button class="btn sec" onclick="purAddItem()">+ Adicionar item</button>
+    <p class="meta" style="margin-top:10px;font-size:15px">Total da compra: <b id="pur-total">${money(pur.items.reduce((a, x) => a + (x.totalCents || 0), 0))}</b></p>
+    <label>Observações</label><textarea rows="2" oninput="purSet('notes',this.value)">${esc(pur.notes)}</textarea>
+    <h2 class="sec">Anexos</h2>
+    <p class="meta">Foto, PDF ou qualquer arquivo. Ficam guardados na subpasta <b>“${PURCHASES_FOLDER}”</b>, dentro da pasta “${FOLDER_NAME}” do Drive. Limite prático: 100 MB por arquivo. Sem internet, a compra salva neste aparelho e o anexo fica pendente para enviar quando a conexão voltar.</p>
+    ${pur.attachments.length ? `<div class="card">${pur.attachments.map(a => `
+      <div class="item"><div class="grow"><div class="title">📎 ${esc(a.name)}</div>
+      <div class="meta">${a.pending ? "⏳ Pendente de envio" : "Guardado no Drive"}${a.size ? " · " + purFileSize(a.size) : ""}</div></div>
+      <button class="btn danger small noflex" onclick="purDraftRemoveAttachment('${a.id}')">Remover</button></div>`).join("")}</div>` : ""}
+    ${pur.newFiles.length ? `<div class="card">${pur.newFiles.map((f, i) => `
+      <div class="item"><div class="grow"><div class="title">📎 ${esc(f.file.name)}</div>
+      <div class="meta">${purFileSize(f.file.size)} · será enviado ao salvar</div></div>
+      <button class="btn danger small noflex" onclick="purDraftRemoveNewFile(${i})">Remover</button></div>`).join("")}</div>` : ""}
+    <label>Adicionar anexo(s)</label><input type="file" multiple onchange="purDraftAddFiles(this)">
+    <div id="pur-upload-status" class="meta" style="margin-top:6px"></div>
+    <button class="btn" style="margin-top:16px" onclick="purSave()">Salvar compra</button>
+    <button class="btn sec" style="margin-top:8px" onclick="closeSheet()">Cancelar</button>`;
+}
+function purFileSize(n) {
+  if (!n) return "";
+  if (n < 1024) return n + " B";
+  if (n < 1024 * 1024) return Math.round(n / 1024) + " KB";
+  return (n / (1024 * 1024)).toFixed(1).replace(".", ",") + " MB";
+}
+function purAcceptFiles(fileList) {
+  const accepted = [];
+  for (const file of fileList || []) {
+    if (file.size > PUR_MAX_FILE) { toast("“" + file.name + "” passa de 100 MB — não anexei esse arquivo."); continue; }
+    accepted.push(file);
+  }
+  return accepted;
+}
+function purDraftAddFiles(input) {
+  for (const file of purAcceptFiles(input.files)) pur.newFiles.push({ localId: uid(), file });
+  input.value = ""; renderSheet();
+}
+function purDraftRemoveNewFile(i) { pur.newFiles.splice(i, 1); renderSheet(); }
+function purDraftRemoveAttachment(attId) {
+  if (!confirm("Remover este anexo da compra? O arquivo continua guardado na pasta do Drive — só sai da lista desta compra.")) return;
+  pur.attachments = pur.attachments.filter(a => a.id !== attId); renderSheet();
+}
+async function purSave() {
+  const items = pur.items.filter(i => (i.name || "").trim()).map(i => ({
+    name: i.name.trim(), qty: i.qty > 0 ? i.qty : 1, unit: i.unit || "un",
+    unitCents: i.unitCents || 0, totalCents: i.totalCents || 0
+  }));
+  if (!items.length) return toast("Adicione pelo menos um item com nome");
+  const attachments = pur.attachments.map(a => ({ ...a }));
+  for (const nf of pur.newFiles) {
+    pendingAttachmentFiles[nf.localId] = nf.file;
+    attachments.push({ id: uid(), localId: nf.localId, name: nf.file.name, mimeType: nf.file.type || "", size: nf.file.size, pending: true });
+  }
+  const data = { date: pur.date || todayISO(), supplier: (pur.supplier || "").trim(), notes: (pur.notes || "").trim(), items, attachments };
+  db.purchases = db.purchases || [];
+  let record;
+  if (pur.id && db.purchases.some(p => p.id === pur.id)) { record = db.purchases.find(p => p.id === pur.id); Object.assign(record, stamp(data)); }
+  else { record = stamp({ id: uid(), importedAt: "", importedBy: "", importCount: 0, ...data }); db.purchases.push(record); }
+  const hadPending = attachments.some(a => a.pending);
+  pur = null;
+  closeSheet(); render(true); scheduleSave();
+  if (hadPending) {
+    if (tokenValid() && navigator.onLine) { toast("Compra salva — enviando anexo(s)…"); uploadPendingAttachments(); }
+    else { showReconnect(true); toast("Compra salva neste aparelho. O anexo fica pendente e sobe quando a conexão voltar."); }
+  } else toast("Compra salva 🧾");
+}
+function purDetail(id) { if ((db.purchases || []).some(p => p.id === id)) openSheet("", () => purDetailHTML(id)); }
+function purDetailHTML(id) {
+  const p = (db.purchases || []).find(x => x.id === id);
+  if (!p) return `<h2>Compra excluída</h2><button class="btn sec" style="margin-top:12px" onclick="closeSheet()">Fechar</button>`;
+  return `<h2>${esc(p.supplier || "Compra")}</h2>
+    <p class="meta">${purDateLabel(p)}${p.createdBy ? " · registrada por " + esc(p.createdBy) : ""}</p>
+    <div class="tags" style="margin-top:8px">${p.importedAt
+      ? `<span class="badge pay-paid">Importada pro estoque</span><span class="meta">${fmtDate(String(p.importedAt).slice(0, 10))}${p.importedBy ? " por " + esc(p.importedBy) : ""}</span>`
+      : `<span class="badge warn">Só no histórico</span>`}</div>
+    <h2 class="sec">Itens</h2>
+    <div class="card">${(p.items || []).map(i => `
+      <div class="item"><div class="grow"><div class="title">${esc(i.name)}</div>
+      <div class="meta">${esc(String(i.qty).replace(".", ","))} ${esc(i.unit || "un")}${i.unitCents ? " × " + money(i.unitCents) : ""}</div></div>
+      <b>${money(i.totalCents || 0)}</b></div>`).join("")}
+      <div class="item"><div class="grow title">Total</div><b>${money(purchaseTotalCents(p))}</b></div></div>
+    ${p.notes ? `<p class="meta">${esc(p.notes)}</p>` : ""}
+    <h2 class="sec">Anexos</h2>
+    <div class="card">${(p.attachments || []).length ? p.attachments.map(a => `
+      <div class="item"><div class="grow"><div class="title">📎 ${esc(a.name)}</div>
+      <div class="meta">${a.pending ? "⏳ Pendente de envio — sobe quando a conexão voltar" : "Guardado no Drive"}${a.size ? " · " + purFileSize(a.size) : ""}</div></div>
+      ${a.pending
+        ? (pendingAttachmentFiles[a.localId] ? `<button class="btn sec small noflex" onclick="uploadPendingAttachments()">Enviar agora</button>` : `<span class="meta">selecione o arquivo de novo abaixo</span>`)
+        : `<a href="${esc(a.webViewLink || ("https://drive.google.com/file/d/" + a.driveId + "/view"))}" target="_blank" rel="noopener"><button class="btn sec small noflex">Abrir</button></a>`}
+      <button class="btn danger small noflex" onclick="purRemoveAttachment('${p.id}','${a.id}')">Remover</button></div>`).join("")
+      : '<p class="meta">Nenhum anexo nesta compra.</p>'}
+      <label>Adicionar anexo(s)</label><input type="file" multiple onchange="purDetailAddFiles('${p.id}',this)">
+      <div id="pur-upload-status" class="meta" style="margin-top:6px"></div></div>
+    <button class="btn" style="margin-top:14px" onclick="purOpenImport('${p.id}')">📦 Importar itens pro estoque</button>
+    <p class="meta">Importar soma as quantidades ao estoque e atualiza o preço de custo com o preço pago. Se não importar, a compra fica só no histórico.</p>
+    <div class="row" style="margin-top:10px">
+      <button class="btn sec" onclick="purEdit('${p.id}')">Editar compra</button>
+      <button class="btn danger" onclick="purDelete('${p.id}')">Excluir</button>
+    </div>
+    <button class="btn sec" style="margin-top:8px" onclick="closeSheet()">Fechar</button>`;
+}
+function purDelete(id) {
+  const p = (db.purchases || []).find(x => x.id === id); if (!p) return;
+  const msg = "Excluir esta compra do histórico?"
+    + (p.importedAt ? "\n\nEla já foi importada pro estoque — excluir NÃO desfaz a importação." : "")
+    + ((p.attachments || []).length ? "\n\nOs anexos NÃO serão apagados do Drive; continuam na pasta “" + PURCHASES_FOLDER + "”." : "");
+  if (!confirm(msg)) return;
+  db.purchases = db.purchases.filter(x => x.id !== id);
+  closeSheet(); changed(); toast("Compra excluída do histórico");
+}
+function purRemoveAttachment(purchaseId, attId) {
+  const p = (db.purchases || []).find(x => x.id === purchaseId); if (!p) return;
+  if (!confirm("Remover este anexo da compra? O arquivo continua guardado na pasta do Drive — só sai da lista desta compra.")) return;
+  p.attachments = (p.attachments || []).filter(a => a.id !== attId);
+  stamp(p); renderSheet(); render(true); scheduleSave();
+}
+function purDetailAddFiles(purchaseId, input) {
+  const p = (db.purchases || []).find(x => x.id === purchaseId); if (!p) return;
+  const files = purAcceptFiles(input.files); input.value = "";
+  if (!files.length) return;
+  p.attachments = p.attachments || [];
+  for (const file of files) {
+    const localId = uid();
+    pendingAttachmentFiles[localId] = file;
+    p.attachments.push({ id: uid(), localId, name: file.name, mimeType: file.type || "", size: file.size, pending: true });
+  }
+  stamp(p); renderSheet(); render(true); scheduleSave();
+  if (tokenValid() && navigator.onLine) uploadPendingAttachments();
+  else { showReconnect(true); toast("Anexo pendente — sobe quando a conexão voltar."); }
+}
+
+/* ---------- Anexos no Drive: subpasta "Histórico de compras" ---------- */
+async function ensurePurchasesFolder() {
+  if (purchasesFolderId) return purchasesFolderId;
+  if (!folderId) throw new Error("Pasta da marcenaria ainda não localizada.");
+  const q = encodeURIComponent(`name='${PURCHASES_FOLDER}' and '${folderId}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false`);
+  const list = await driveJSON(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,createdTime)&orderBy=createdTime asc&pageSize=10&supportsAllDrives=true&includeItemsFromAllDrives=true`);
+  if (list.files && list.files.length) { purchasesFolderId = list.files[0].id; return purchasesFolderId; }
+  // Cria dentro da pasta da marcenaria (compartilhada): funcionário editor cria
+  // na pasta do dono, nunca uma cópia separada no próprio Drive.
+  const folder = await driveJSON("https://www.googleapis.com/drive/v3/files?supportsAllDrives=true&fields=id,name", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: PURCHASES_FOLDER, mimeType: "application/vnd.google-apps.folder", parents: [folderId] })
+  });
+  purchasesFolderId = folder.id;
+  return purchasesFolderId;
+}
+function driveUploadFile(file, parentId, onProgress) {
+  return new Promise((resolve, reject) => {
+    const boundary = "joart" + uid();
+    const meta = { name: file.name, parents: [parentId], mimeType: file.type || "application/octet-stream" };
+    const body = new Blob([
+      `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n--${boundary}\r\nContent-Type: ${meta.mimeType}\r\n\r\n`,
+      file,
+      `\r\n--${boundary}--`
+    ]);
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id,name,mimeType,size,webViewLink");
+    xhr.setRequestHeader("Authorization", "Bearer " + accessToken);
+    xhr.setRequestHeader("Content-Type", "multipart/related; boundary=" + boundary);
+    if (xhr.upload && onProgress) xhr.upload.onprogress = e => { if (e.lengthComputable) onProgress(Math.round(e.loaded / e.total * 100)); };
+    xhr.onload = () => {
+      if (xhr.status === 401) {
+        accessToken = null; tokenExp = 0;
+        localStorage.removeItem("joart-token"); localStorage.removeItem("joart-token-exp");
+        showReconnect(true);
+        reject(new Error("Acesso ao Drive expirado — toque em Reconectar."));
+        return;
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try { resolve(JSON.parse(xhr.responseText)); } catch (e) { reject(new Error("Resposta inesperada do Drive.")); }
+      } else reject(new Error("Drive " + xhr.status + ": " + String(xhr.responseText || "").slice(0, 200)));
+    };
+    xhr.onerror = () => reject(new Error("Sem conexão para enviar o anexo."));
+    xhr.send(body);
+  });
+}
+function purUploadStatus(msg) {
+  const el = document.getElementById("pur-upload-status");
+  if (el) el.textContent = msg;
+}
+async function uploadPendingAttachments() {
+  if (uploadingAttachments || !db) return;
+  const jobs = [];
+  for (const p of db.purchases || []) for (const a of p.attachments || []) {
+    if (a.pending && pendingAttachmentFiles[a.localId]) jobs.push({ p, a });
+  }
+  if (!jobs.length) return;
+  if (!tokenValid() || !navigator.onLine) { showReconnect(true); return; }
+  uploadingAttachments = true;
+  try {
+    const parentId = await ensurePurchasesFolder();
+    for (const { p, a } of jobs) {
+      const file = pendingAttachmentFiles[a.localId];
+      purUploadStatus("Enviando “" + a.name + "”… 0%");
+      const sent = await driveUploadFile(file, parentId, pct => purUploadStatus("Enviando “" + a.name + "”… " + pct + "%"));
+      a.driveId = sent.id; a.name = sent.name || a.name;
+      a.mimeType = sent.mimeType || a.mimeType; a.size = +(sent.size || a.size || 0);
+      a.webViewLink = sent.webViewLink || ("https://drive.google.com/file/d/" + sent.id + "/view");
+      a.pending = false;
+      delete pendingAttachmentFiles[a.localId]; delete a.localId;
+      stamp(p);
+    }
+    purUploadStatus("");
+    toast("Anexo(s) guardado(s) no Drive ✓");
+    scheduleSave(); render(true); if (sheetStack.length) renderSheet();
+  } catch (e) {
+    purUploadStatus("Não consegui enviar o anexo agora: " + e.message + " Ele continua pendente nesta compra.");
+    toast("Anexo pendente: " + e.message);
+    if (sheetStack.length) renderSheet();
+  } finally { uploadingAttachments = false; }
+}
+
+/* ---------- Leitura da foto do comprovante (OCR no aparelho) ---------- */
+let tesseractLoading = null;
+function loadTesseract() {
+  if (window.Tesseract) return Promise.resolve(window.Tesseract);
+  if (!tesseractLoading) {
+    tesseractLoading = new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js";
+      s.onload = () => window.Tesseract ? resolve(window.Tesseract) : reject(new Error("leitor não carregou"));
+      s.onerror = () => { tesseractLoading = null; reject(new Error("sem conexão para baixar o leitor de foto")); };
+      document.head.appendChild(s);
+    });
+  }
+  return tesseractLoading;
+}
+async function purOcrPick(input) {
+  const file = (input.files || [])[0]; input.value = "";
+  if (!file) return;
+  if (file.size > PUR_MAX_FILE) return toast("Foto maior que 100 MB — não consegui anexar.");
+  // A foto fica como anexo da compra mesmo se a leitura falhar.
+  pur.newFiles.push({ localId: uid(), file });
+  renderSheet();
+  const status = msg => { const el = document.getElementById("pur-ocr-status"); if (el) el.textContent = msg; };
+  status("Preparando o leitor de foto… (na primeira vez ele baixa o leitor; depois fica guardado no aparelho)");
+  try {
+    const Tesseract = await loadTesseract();
+    status("Lendo a foto do comprovante… 0%");
+    const worker = await Tesseract.createWorker("por", 1, {
+      logger: m => { if (m.status === "recognizing text") status("Lendo a foto do comprovante… " + Math.round((m.progress || 0) * 100) + "%"); }
+    });
+    let data;
+    try { ({ data } = await worker.recognize(file)); }
+    finally { try { await worker.terminate(); } catch (e) {} }
+    const parsed = parseReceiptText(data && data.text);
+    if (!parsed.items.length) {
+      status("Não consegui identificar itens nessa foto. A foto ficou como anexo — preencha os itens manualmente, ou tente outra foto mais nítida e reta.");
+      toast("Não identifiquei itens na foto — preencha manualmente");
+      return;
+    }
+    purOcr = parsed;
+    status("");
+    openSheet("", purOcrHTML);
+  } catch (e) {
+    status("Não consegui ler a foto (" + e.message + "). A foto ficou como anexo — preencha os itens manualmente.");
+    toast("Leitura da foto falhou — preencha manualmente");
+  }
+}
+function purOcrHTML() {
+  const sum = purOcr.items.reduce((a, i) => a + (i.totalCents || 0), 0);
+  return `<h2>Confira os itens lidos da foto</h2>
+    <p class="meta">Leitura automática — confira nome, quantidade e preços, corrija o que estiver errado e remova linha que não for item. Nada entra na compra antes de você confirmar.</p>
+    ${purOcr.supplier ? `<p class="meta">Fornecedor lido: <b>${esc(purOcr.supplier)}</b></p>` : ""}
+    ${purOcr.date ? `<p class="meta">Data lida: <b>${fmtDate(purOcr.date)}</b></p>` : ""}
+    ${purOcr.totalCents ? `<p class="meta">Total lido no comprovante: <b>${money(purOcr.totalCents)}</b> · soma dos itens abaixo: <b>${money(sum)}</b>${Math.abs(purOcr.totalCents - sum) > 2 ? " ⚠️ não bate — confira as linhas" : ""}</p>` : ""}
+    ${purOcr.items.map((it, i) => `<div class="card cp-piece">
+      <div class="row"><input class="grow" value="${esc(it.name)}" oninput="purOcrItemSet(${i},'name',this.value)">
+      <button class="btn danger small noflex" onclick="purOcrRemove(${i})" aria-label="Remover linha">✕</button></div>
+      <div class="pur-item-grid">
+        <div><label>Qtd.</label><input inputmode="decimal" value="${esc(String(it.qty).replace(".", ","))}" oninput="purOcrItemSet(${i},'qty',this.value)"></div>
+        <div><label>Unidade</label><input value="${esc(it.unit || "un")}" oninput="purOcrItemSet(${i},'unit',this.value)"></div>
+        <div><label>Preço unit. (R$)</label><input inputmode="decimal" value="${it.unitCents ? (it.unitCents / 100).toFixed(2).replace(".", ",") : ""}" oninput="purOcrItemSet(${i},'unitCents',this.value)"></div>
+        <div><label>Total (R$)</label><input inputmode="decimal" value="${it.totalCents ? (it.totalCents / 100).toFixed(2).replace(".", ",") : ""}" oninput="purOcrItemSet(${i},'totalCents',this.value)"></div>
+      </div></div>`).join("")}
+    <button class="btn sec" onclick="purOcrAdd()">+ Adicionar item</button>
+    <button class="btn" style="margin-top:12px" onclick="purOcrConfirm()">Confirmar e colocar na compra</button>
+    <button class="btn sec" style="margin-top:8px" onclick="closeSheet()">Descartar leitura</button>`;
+}
+function purOcrItemSet(i, field, value) {
+  if (!purOcr || !purOcr.items[i]) return;
+  const it = purOcr.items[i];
+  if (field === "name" || field === "unit") it[field] = value;
+  else if (field === "qty") { it.qty = parseQty(value); it.totalCents = Math.round((it.qty || 0) * (it.unitCents || 0)); }
+  else if (field === "unitCents") { it.unitCents = parseMoney(value); it.totalCents = Math.round((it.qty || 0) * it.unitCents); }
+  else if (field === "totalCents") { it.totalCents = parseMoney(value); if (it.qty > 0) it.unitCents = Math.round(it.totalCents / it.qty); }
+}
+function purOcrRemove(i) { purOcr.items.splice(i, 1); renderSheet(); }
+function purOcrAdd() { purOcr.items.push(purBlankItem()); renderSheet(); }
+function purOcrConfirm() {
+  const items = purOcr.items.filter(i => (i.name || "").trim()).map(i => ({
+    name: i.name.trim(), qty: i.qty > 0 ? i.qty : 1, unit: (i.unit || "un").trim() || "un",
+    unitCents: i.unitCents || 0, totalCents: i.totalCents || 0
+  }));
+  if (!items.length) return toast("Nenhum item para colocar na compra");
+  pur.items = pur.items.filter(i => (i.name || "").trim()).concat(items);
+  if (purOcr.date) pur.date = purOcr.date;
+  if (purOcr.supplier && !pur.supplier) pur.supplier = purOcr.supplier;
+  purOcr = null;
+  closeSheet(); // volta ao formulário da compra, já com os itens
+  toast(items.length + " item(ns) colocado(s) na compra — confira antes de salvar");
+}
+
+/* ---------- Importar compra pro estoque ---------- */
+function purOpenImport(id) {
+  const p = (db.purchases || []).find(x => x.id === id); if (!p) return;
+  let force = false;
+  if (p.importedAt) {
+    if (!confirm("Esta compra já foi importada pro estoque em " + fmtDate(String(p.importedAt).slice(0, 10))
+      + (p.importedBy ? " por " + p.importedBy : "") + ".\n\nImportar de novo vai somar as quantidades outra vez e DUPLICAR o estoque. Quer importar mesmo assim?")) return;
+    force = true;
+  }
+  purImport = {
+    purchaseId: id, force,
+    choices: (p.items || []).map((it, itemIndex) => {
+      const match = findStockMatch(it.name, db.stock);
+      return { itemIndex, dest: match ? match.id : "__new", category: db.categories[0] || "", location: "", unit: it.unit || "un" };
+    })
+  };
+  openSheet("", purImportHTML);
+}
+function purImportSet(i, field, value) {
+  if (!purImport || !purImport.choices[i]) return;
+  purImport.choices[i][field] = value;
+  if (field === "dest") renderSheet();
+}
+function purImportHTML() {
+  const p = (db.purchases || []).find(x => x.id === purImport.purchaseId);
+  if (!p) return `<h2>Compra excluída</h2><button class="btn sec" style="margin-top:12px" onclick="closeSheet()">Fechar</button>`;
+  const stockSorted = [...db.stock].sort((a, b) => a.name.localeCompare(b.name));
+  return `<h2>Importar pro estoque</h2>
+    <p class="meta">Confira para onde vai cada item: somar num item que já existe, criar item novo, ou não importar aquele item. A quantidade comprada é somada e o preço de custo passa a ser o preço pago.</p>
+    ${(p.items || []).map((it, i) => {
+      const c = purImport.choices[i];
+      const destItem = db.stock.find(x => x.id === c.dest);
+      return `<div class="card cp-piece">
+        <div class="title">${esc(it.name)}</div>
+        <div class="meta">Comprado: ${esc(String(it.qty).replace(".", ","))} ${esc(it.unit || "un")}${it.unitCents ? " × " + money(it.unitCents) : ""} = ${money(it.totalCents || 0)}</div>
+        <label>Vai para</label>
+        <select onchange="purImportSet(${i},'dest',this.value)">
+          <option value="__new" ${c.dest === "__new" ? "selected" : ""}>+ Criar item novo no estoque</option>
+          <option value="__skip" ${c.dest === "__skip" ? "selected" : ""}>Não importar este item</option>
+          ${stockSorted.map(s => `<option value="${s.id}" ${c.dest === s.id ? "selected" : ""}>${esc(s.name)} (tem ${esc(fmtQty(s))} ${esc(s.unit)})</option>`).join("")}
+        </select>
+        ${destItem ? `<p class="meta">Vai somar ${esc(String(it.qty).replace(".", ","))} em <b>${esc(destItem.name)}</b>: ${esc(fmtQty(destItem))} → ${esc(String(Math.round(((destItem.quantity || 0) + it.qty) * 1000) / 1000).replace(".", ","))} ${esc(destItem.unit)}${it.unitCents ? " · custo vira " + money(it.unitCents) + "/" + esc(destItem.unit) : ""}</p>` : ""}
+        ${c.dest === "__new" ? `<div class="pur-item-grid" style="grid-template-columns:1fr 1fr 1fr">
+          <div><label>Categoria</label><select onchange="purImportSet(${i},'category',this.value)">${opts(db.categories, c.category)}</select></div>
+          <div><label>Localização</label><select onchange="purImportSet(${i},'location',this.value)"><option value="">— sem local —</option>${opts(db.locations, c.location)}</select></div>
+          <div><label>Unidade</label><select onchange="purImportSet(${i},'unit',this.value)">${opts([...new Set([c.unit || "un", "un", "chapa", "caixa", "rolo", "tubo", "lata", "metro", "pacote", "kg", "par"])], c.unit || "un")}</select></div>
+        </div>` : ""}
+      </div>`;
+    }).join("")}
+    <button class="btn" style="margin-top:12px" onclick="purImportConfirm()">Importar agora</button>
+    <button class="btn sec" style="margin-top:8px" onclick="closeSheet()">Cancelar — deixar só no histórico</button>`;
+}
+function purImportConfirm() {
+  const p = (db.purchases || []).find(x => x.id === purImport.purchaseId); if (!p) return;
+  const result = applyPurchaseImport(db, p, purImport.choices, {
+    force: purImport.force, now: new Date().toISOString(),
+    by: user ? (user.displayName || user.email) : "", newId: uid
+  });
+  if (!result.ok) {
+    if (result.reason === "already-imported") return toast("Esta compra já foi importada — não importei de novo.");
+    return toast("Nenhum item selecionado para importar");
+  }
+  stamp(p);
+  purImport = null;
+  closeSheet(); render(true); scheduleSave();
+  toast("Importado pro estoque ✓ " + result.added + " item(ns)" + (result.created ? " (" + result.created + " novo(s))" : ""));
+}
 
 /* ---------- Recibo ---------- */
 function receiptHTML(s) {

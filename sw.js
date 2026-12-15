@@ -4,7 +4,7 @@
    Atualização: navegação é network-first (versão nova entra assim que há
    internet) com fallback para a cópia guardada; caches antigos são limpos. */
 "use strict";
-const VERSION = "joart-marcenaria-v1";
+const VERSION = "joart-marcenaria-v2";
 const SHELL = ["./", "./index.html", "./icon.svg", "./manifest.webmanifest"];
 
 self.addEventListener("install", (event) => {
@@ -44,9 +44,10 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  /* Scripts do Firebase (login): guarda na primeira vez e reutiliza offline,
+  /* Scripts do Firebase (login) e do leitor de foto de comprovante (OCR):
+     guarda na primeira vez e reutiliza offline,
      para o aplicativo ao menos abrir e mostrar os dados salvos no aparelho. */
-  if (url.hostname === "www.gstatic.com") {
+  if (url.hostname === "www.gstatic.com" || url.hostname === "cdn.jsdelivr.net" || url.hostname === "tessdata.projectnaptha.com") {
     event.respondWith(
       caches.match(req).then((hit) => {
         const network = fetch(req).then((res) => {
