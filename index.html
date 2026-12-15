@@ -60,6 +60,9 @@ nav.bottom .ic{display:block;font-size:20px;line-height:1.15}
 .qtyunit{font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.4px}
 .qtyinput{width:82px;text-align:right;font-size:22px;font-weight:800;padding:6px 8px;border:2px solid var(--green);border-radius:11px}
 .qtyrow{display:flex;gap:6px;align-items:center;justify-content:flex-end;margin-top:5px}
+.costline{cursor:pointer;-webkit-tap-highlight-color:transparent;border-radius:8px;padding:1px 2px;margin-left:-2px}
+.costline:active{background:#e7f2e7}
+.costinput{width:110px;font-size:15px;font-weight:700;padding:5px 8px;border:2px solid var(--green);border-radius:10px}
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:96px;background:var(--dark);color:#fff;padding:11px 18px;border-radius:99px;font-weight:650;z-index:60;max-width:92vw;text-align:center;box-shadow:0 8px 24px #0004}
 .login{min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:20px}
 .login .box{max-width:420px;width:100%;text-align:center}
@@ -334,6 +337,40 @@ function vInicio() {
     <div class="card">${last.length ? last.map(serviceRow).join("") : '<p class="meta">Nenhum serviço registrado ainda.</p>'}</div>`;
 }
 const fmtQty = i => String(i.quantity).replace(".", ",");
+const hasCost = i => (i.costCents || 0) > 0;
+const costInner = i => hasCost(i)
+  ? `Custo: ${money(i.costCents)}/${esc(i.unit)}${i.quantity > 0 ? " · total " + money(Math.round(i.costCents * i.quantity)) : ""} <span class="pencil">✎</span>`
+  : `Custo: — <span class="pencil">✎ tocar para preencher</span>`;
+const costLine = i => `<div class="meta costline" id="cost-${i.id}" title="Toque para editar o custo" onclick="event.stopPropagation();editCost('${i.id}')">${costInner(i)}</div>`;
+function stockTotalCents() { return Math.round(db.stock.filter(hasCost).reduce((a, i) => a + i.costCents * (i.quantity || 0), 0)); }
+function paintStockTotal() {
+  const el = document.getElementById("stock-total"); if (!el) return;
+  const withCost = db.stock.filter(hasCost).length;
+  el.style.display = withCost ? "" : "none";
+  el.innerHTML = `💰 Valor em estoque: <b>${money(stockTotalCents())}</b> <span>(${withCost} de ${db.stock.length} itens com custo informado)</span>`;
+}
+function paintCost(i) { const el = document.getElementById("cost-" + i.id); if (el && !el.dataset.editing) el.innerHTML = costInner(i); paintStockTotal(); }
+function editCost(id) {
+  const i = db.stock.find(x => x.id === id); if (!i) return;
+  const el = document.getElementById("cost-" + id); if (!el || el.dataset.editing) return;
+  el.dataset.editing = "1";
+  const cur = hasCost(i) ? (i.costCents / 100).toFixed(2).replace(".", ",") : "";
+  el.innerHTML = `Custo (R$/${esc(i.unit)}): <input class="costinput" id="costin-${id}" inputmode="decimal" placeholder="0,00" value="${cur}">`;
+  const input = document.getElementById("costin-" + id);
+  input.focus(); input.select();
+  let done = false;
+  const finish = save => {
+    if (done) return; done = true;
+    if (save) { i.costCents = parseMoney(input.value); stamp(i); scheduleSave(); }
+    delete el.dataset.editing; paintCost(i);
+  };
+  input.onblur = () => finish(true);
+  input.onkeydown = e => {
+    if (e.key === "Enter") { e.preventDefault(); input.blur(); }
+    if (e.key === "Escape") { e.preventDefault(); finish(false); }
+  };
+  input.onclick = e => e.stopPropagation();
+}
 function serviceRow(s) {
   const saldo = s.totalCents - s.receivedCents;
   return `<div class="item tapcard" title="Toque para editar" onclick="editService('${s.id}')"><div class="grow">
@@ -392,12 +429,14 @@ function vEstoque() {
       <button class="btn" onclick="editStock()">+ Novo item</button>
       ${low.length ? `<button class="btn sec" onclick="copyBuyList()">📋 Lista de compras (${low.length})</button>` : ""}
     </div>
+    <div class="meta" id="stock-total" style="margin:12px 2px 0;font-size:14px"></div>
     <div class="card">${list.length ? list.map(i => {
       const falta = i.minQuantity > 0 && i.quantity <= i.minQuantity;
       return `<div class="item tapcard" id="stock-${i.id}" title="Toque para editar" onclick="editStock('${i.id}')"><div class="grow">
         <div class="title">${esc(i.name)} <span class="pencil">✎</span> <span class="badge red falta-badge" ${falta ? "" : 'style="display:none"'}>comprar</span></div>
         <div class="meta">${i.category ? esc(i.category) : ""}${i.location ? " · 📍 " + esc(i.location) : ""}</div>
         ${i.note ? `<div class="meta">${esc(i.note)}</div>` : ""}
+        ${costLine(i)}
       </div>
       <div class="qtybox">
         <div class="qtybig ${falta ? "low" : ""}" id="qty-${i.id}" title="Toque para digitar a quantidade" onclick="event.stopPropagation();editQty('${i.id}')">${esc(fmtQty(i))}</div>
@@ -408,6 +447,7 @@ function vEstoque() {
         </div>
       </div></div>`;
     }).join("") : '<p class="meta">Nenhum item encontrado.</p>'}</div>`;
+  paintStockTotal();
 }
 function vEstoqueKeep(el) { const pos = el.selectionStart; vEstoque(); const n = $("#view input"); n.focus(); n.setSelectionRange(pos, pos); }
 function paintQty(i) {
@@ -417,6 +457,7 @@ function paintQty(i) {
   const row = document.getElementById("stock-" + i.id);
   const badge = row && row.querySelector(".falta-badge");
   if (badge) badge.style.display = falta ? "" : "none";
+  paintCost(i);
 }
 function adjustStock(id, d) {
   const i = db.stock.find(x => x.id === id); if (!i) return;
@@ -588,14 +629,15 @@ function saveClient(id) {
 }
 function deleteClient(id) { if (confirm("Excluir este cliente? Os serviços dele continuam registrados.")) { db.clients = db.clients.filter(x => x.id !== id); closeSheet(); changed(); } }
 function editStock(id) {
-  const i = id ? db.stock.find(x => x.id === id) : { name: "", category: db.categories[0] || "", location: "", quantity: 0, unit: "un", minQuantity: 0, note: "" };
+  const i = id ? db.stock.find(x => x.id === id) : { name: "", category: db.categories[0] || "", location: "", quantity: 0, unit: "un", minQuantity: 0, costCents: 0, note: "" };
   openSheet(`<h2>${id ? "Editar" : "Novo"} item do estoque</h2>
     <label>Nome do item</label><input id="i-name" value="${esc(i.name)}" placeholder="Ex.: MDF 15mm Branco">
     <div class="grid2"><div><label>Categoria</label><select id="i-cat">${opts(db.categories, i.category)}</select></div>
     <div><label>Localização</label><select id="i-loc"><option value="">— sem local —</option>${opts(db.locations, i.location)}</select></div></div>
     <div class="grid2"><div><label>Quantidade</label><input id="i-qty" inputmode="decimal" value="${String(i.quantity).replace(".", ",")}"></div>
     <div><label>Unidade</label><select id="i-unit">${opts(["chapa", "caixa", "rolo", "un", "tubo", "lata", "metro", "pacote"], i.unit)}</select></div></div>
-    <label>Quantidade mínima (alerta “precisa comprar”)</label><input id="i-min" inputmode="decimal" value="${String(i.minQuantity).replace(".", ",")}">
+    <div class="grid2"><div><label>Quantidade mínima (alerta “precisa comprar”)</label><input id="i-min" inputmode="decimal" value="${String(i.minQuantity).replace(".", ",")}"></div>
+    <div><label>Preço de custo (R$ por ${esc(i.unit || "un")})</label><input id="i-cost" inputmode="decimal" placeholder="0,00" value="${hasCost(i) ? (i.costCents / 100).toFixed(2).replace(".", ",") : ""}"></div></div>
     <label>Observação</label><textarea id="i-note" rows="2" placeholder="Ex.: mexida, em uso, estoque alto…">${esc(i.note || "")}</textarea>
     <button class="btn" style="margin-top:16px" onclick="saveStock('${id || ""}')">Salvar item</button>
     ${id ? `<button class="btn danger" style="margin-top:8px" onclick="deleteStock('${id}')">Excluir item</button>` : ""}
@@ -604,7 +646,7 @@ function editStock(id) {
 const parseQty = v => { const n = parseFloat(String(v).replace(",", ".")); return isNaN(n) ? 0 : n; };
 function saveStock(id) {
   const name = $("#i-name").value.trim(); if (!name) return toast("Informe o nome do item");
-  const data = { name, category: $("#i-cat").value, location: $("#i-loc").value, quantity: parseQty($("#i-qty").value), unit: $("#i-unit").value, minQuantity: parseQty($("#i-min").value), note: $("#i-note").value.trim() };
+  const data = { name, category: $("#i-cat").value, location: $("#i-loc").value, quantity: parseQty($("#i-qty").value), unit: $("#i-unit").value, minQuantity: parseQty($("#i-min").value), costCents: parseMoney($("#i-cost").value), note: $("#i-note").value.trim() };
   if (id) Object.assign(db.stock.find(x => x.id === id), stamp(data)); else db.stock.push(stamp({ id: uid(), ...data }));
   closeSheet(); changed(); toast("Item salvo");
 }
