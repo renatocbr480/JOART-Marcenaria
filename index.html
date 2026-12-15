@@ -75,6 +75,14 @@ h2.sec{font-size:18px;margin:22px 0 4px}
 .receipt h3{text-align:center;margin:4px 0}.receipt .c{text-align:center;color:#555;font-size:13px}
 .receipt table{width:100%;border-collapse:collapse;margin:14px 0;font-size:15px}
 .receipt td{padding:7px 0;border-bottom:1px dashed #ccc}.receipt td:last-child{text-align:right;font-weight:700}
+.tools-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
+.tool-card{display:flex;flex-direction:column;align-items:center;gap:6px;text-align:center;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:18px 10px;box-shadow:0 3px 14px #1b3a1e0d;color:var(--ink)}
+.tool-card:active{background:#f0f7f0}.tool-card b{font-size:16px}.tool-card span{font-size:12px;color:var(--muted)}
+.cp-piece{padding:12px 14px}.cp-piece-grid{display:grid;grid-template-columns:1fr 1fr 74px;gap:10px}
+.cp-check{display:flex;align-items:center;gap:9px;font-size:14px;color:var(--ink);margin-top:12px}
+.cp-check input{width:20px;height:20px;flex:none;accent-color:var(--green)}
+.cp-alert{background:#fdecea;color:var(--red);border-radius:12px;padding:11px 12px;margin-top:12px;font-size:14px}
+.cp-sheet{margin:14px 0}.cp-sheet-title{font-weight:750;margin:0 0 6px;color:var(--dark)}
 @media print{body>*{display:none!important}#print-area{display:block!important}}
 #print-area{display:none}
 </style>
@@ -284,7 +292,7 @@ async function loadData(guardRemote) {
 }
 function normalize() {
   db.settings = db.settings || {}; db.categories = db.categories || []; db.locations = db.locations || [];
-  db.clients = db.clients || []; db.services = db.services || []; db.stock = db.stock || [];
+  db.clients = db.clients || []; db.services = db.services || []; db.stock = db.stock || []; db.cutPlans = db.cutPlans || [];
 }
 function isEditingNow() {
   if (document.querySelector("[data-editing]")) return true;
@@ -395,7 +403,7 @@ function render(keepScroll) {
   const y = keepScroll ? window.scrollY : 0;
   $("#hdr-logo").src = db.settings.logo || "";
   document.querySelectorAll("#bottom-nav button").forEach(b => b.classList.toggle("on", b.dataset.tab === tab));
-  ({ inicio: vInicio, servicos: vServicos, clientes: vClientes, estoque: vEstoque, ajustes: vAjustes })[tab]();
+  ({ inicio: vInicio, servicos: vServicos, clientes: vClientes, estoque: vEstoque, ajustes: vAjustes, corte: vCorte })[tab]();
   window.scrollTo(0, y);
 }
 function vInicio() {
@@ -419,7 +427,11 @@ function vInicio() {
     </div>
     ${low.length ? `<h2 class="sec">⚠️ Precisa comprar</h2><div class="card">${low.map(i => `<div class="item tapcard" title="Toque para editar" onclick="editStock('${i.id}')"><div class="grow"><div class="title">${esc(i.name)} <span class="pencil">✎</span></div><div class="meta">${i.location ? "📍 " + esc(i.location) : ""}</div></div><div class="qtybox"><div class="qtybig low">${esc(fmtQty(i))}</div><div class="qtyunit">${esc(i.unit)}</div></div></div>`).join("")}</div>` : ""}
     <h2 class="sec">Últimos serviços</h2>
-    <div class="card">${last.length ? last.map(serviceRow).join("") : '<p class="meta">Nenhum serviço registrado ainda.</p>'}</div>`;
+    <div class="card">${last.length ? last.map(serviceRow).join("") : '<p class="meta">Nenhum serviço registrado ainda.</p>'}</div>
+    <h2 class="sec">Ferramentas</h2>
+    <div class="tools-grid">
+      <button class="tool-card" onclick="openCorte()">${sawBladeSVG(58)}<b>Plano de Corte</b><span>Encaixe das peças nas chapas de MDF</span></button>
+    </div>`;
 }
 const fmtQty = i => String(i.quantity).replace(".", ",");
 const hasCost = i => (i.costCents || 0) > 0;
@@ -737,6 +749,414 @@ function saveStock(id) {
   closeSheet(); changed(); toast("Item salvo");
 }
 function deleteStock(id) { if (confirm("Excluir este item do estoque?")) { db.stock = db.stock.filter(x => x.id !== id); closeSheet(); changed(); } }
+
+
+/* ---------- Ferramentas: Plano de Corte ---------- */
+function sawBladeSVG(size) {
+  // Disco de serra: lâmina circular dentada com furo central (não é serra manual)
+  const teeth = 28, cx = 50, cy = 50, rRoot = 39, rTip = 48;
+  let pts = "";
+  for (let i = 0; i < teeth; i++) {
+    const a = (i / teeth) * Math.PI * 2, step = (Math.PI * 2) / teeth;
+    const P = (r, ang) => (cx + r * Math.cos(ang)).toFixed(1) + "," + (cy + r * Math.sin(ang)).toFixed(1);
+    pts += P(rRoot, a) + " " + P(rTip, a + step * 0.32) + " " + P(rTip, a + step * 0.52) + " " + P(rRoot, a + step * 0.78) + " ";
+  }
+  let bolts = "";
+  for (let i = 0; i < 5; i++) {
+    const a = (i / 5) * Math.PI * 2 + 0.4;
+    bolts += `<circle cx="${(cx + 24 * Math.cos(a)).toFixed(1)}" cy="${(cy + 24 * Math.sin(a)).toFixed(1)}" r="3.2" fill="#90a4ae"/>`;
+  }
+  return `<svg width="${size}" height="${size}" viewBox="0 0 100 100" aria-hidden="true" style="flex:none">
+    <polygon points="${pts}" fill="#cfd8dc" stroke="#455a64" stroke-width="1.6" stroke-linejoin="round"/>
+    <circle cx="50" cy="50" r="33" fill="none" stroke="#90a4ae" stroke-width="1.4"/>
+    ${bolts}
+    <circle cx="50" cy="50" r="15" fill="#eceff1" stroke="#607d8b" stroke-width="1.6"/>
+    <circle cx="50" cy="50" r="6.5" fill="#fff" stroke="#455a64" stroke-width="1.8"/>
+  </svg>`;
+}
+const CP_COLORS = ["#c8e6c9", "#bbdefb", "#ffe0b2", "#f8bbd0", "#d1c4e9", "#b2dfdb", "#fff9c4", "#ffccbc", "#dcedc8", "#c5cae9", "#f0f4c3", "#b3e5fc"];
+const cpBlankPiece = () => ({ name: "", w: "", h: "", qty: 1, canRotate: true });
+let cp = null;
+function cpNew() {
+  cp = { id: null, name: "", serviceId: "", stockItemId: "", stockName: "", sheetW: 275, sheetH: 183, sheetQty: 1, kerfMm: 3, trimMm: 0, pieces: [cpBlankPiece()], result: null, resultStale: false };
+}
+cpNew();
+const parseNum = v => { const n = parseFloat(String(v ?? "").replace(/\s/g, "").replace(",", ".")); return isNaN(n) ? 0 : n; };
+const fmtNum = n => String(Math.round(n * 100) / 100).replace(".", ",");
+function openCorte() {
+  if (tab !== "corte") {
+    if (tab === "inicio" && !tabPushed) { try { history.pushState({ joartTab: "corte" }, ""); tabPushed = true; } catch (e) {} }
+    tab = "corte";
+  }
+  render();
+}
+function cpSet(field, value) { cp[field] = value; cp.resultStale = !!cp.result; }
+function cpPieceSet(i, field, value) { if (cp.pieces[i]) cp.pieces[i][field] = value; cp.resultStale = !!cp.result; }
+function cpAddPiece() { cp.pieces.push(cpBlankPiece()); cp.resultStale = !!cp.result; render(true); }
+function cpRemovePiece(i) { cp.pieces.splice(i, 1); if (!cp.pieces.length) cp.pieces.push(cpBlankPiece()); cp.resultStale = !!cp.result; render(true); }
+function cpStock(itemId) {
+  cp.stockItemId = itemId;
+  const item = db.stock.find(x => x.id === itemId);
+  if (item) { cp.stockName = item.name; cp.sheetQty = Math.max(0, Math.floor(item.quantity || 0)); }
+  else cp.stockName = "";
+  cp.resultStale = !!cp.result;
+  render(true);
+}
+function cpConfig() {
+  return {
+    sheetW: parseNum(cp.sheetW), sheetH: parseNum(cp.sheetH), sheetQty: Math.max(0, Math.floor(parseNum(cp.sheetQty))),
+    kerfMm: parseNum(cp.kerfMm), trimMm: parseNum(cp.trimMm),
+    pieces: cp.pieces.map((p, i) => ({
+      name: (p.name || "").trim() || ("Peça " + (i + 1)),
+      w: parseNum(p.w), h: parseNum(p.h), qty: Math.max(0, Math.floor(parseNum(p.qty))),
+      canRotate: p.canRotate !== false
+    })).filter(p => p.w > 0 && p.h > 0 && p.qty > 0)
+  };
+}
+/*CP-ALGO-START*/
+/* Algoritmo de encaixe 2D (guillotine / free-rectangle), várias estratégias.
+   Unidades em cm. kerf e desconto de borda convertidos de mm. */
+function cpPackRun(items, cfg, sortFn, heuristic, splitMode) {
+  const kerf = Math.max(0, cfg.kerfMm || 0) / 10;
+  const trim = Math.max(0, cfg.trimMm || 0) / 10;
+  const usableW = cfg.sheetW - trim * 2, usableH = cfg.sheetH - trim * 2;
+  const maxSheets = Math.max(0, Math.floor(cfg.sheetQty || 0));
+  const sheets = [], unplaced = [];
+  const EPS = 1e-9;
+  const fitsEmpty = it => (it.w <= usableW + EPS && it.h <= usableH + EPS) ||
+    (it.canRotate && it.h <= usableW + EPS && it.w <= usableH + EPS);
+  const newSheet = () => {
+    const s = { placements: [], free: [{ x: trim, y: trim, w: usableW, h: usableH }] };
+    sheets.push(s); return s;
+  };
+  const prune = s => {
+    s.free = s.free.filter((a, i) => a.w > EPS && a.h > EPS && !s.free.some((b, j) =>
+      j !== i && a.x >= b.x - EPS && a.y >= b.y - EPS && a.x + a.w <= b.x + b.w + EPS && a.y + a.h <= b.y + b.h + EPS &&
+      (b.w * b.h > a.w * a.h || j < i)));
+  };
+  const score = (fr, w, h) => {
+    const dw = fr.w - w, dh = fr.h - h;
+    if (heuristic === "area") return fr.w * fr.h - w * h;
+    if (heuristic === "short") return Math.min(dw, dh) * 10000 + Math.max(dw, dh);
+    if (heuristic === "long") return Math.max(dw, dh) * 10000 + Math.min(dw, dh);
+    return fr.y * 10000 + fr.x; // bottom-left
+  };
+  const place = (s, fr, it, w, h, rotated) => {
+    s.placements.push({ name: it.name, pieceIndex: it.pieceIndex, x: fr.x, y: fr.y, w, h, rotated });
+    s.free.splice(s.free.indexOf(fr), 1);
+    const rightW = fr.w - w - kerf, topH = fr.h - h - kerf;
+    let verticalFirst;
+    if (splitMode === "vertical") verticalFirst = true;
+    else if (splitMode === "horizontal") verticalFirst = false;
+    else verticalFirst = rightW > topH; // sobra maior fica inteira
+    if (verticalFirst) {
+      if (rightW > EPS) s.free.push({ x: fr.x + w + kerf, y: fr.y, w: rightW, h: fr.h });
+      if (topH > EPS) s.free.push({ x: fr.x, y: fr.y + h + kerf, w, h: topH });
+    } else {
+      if (topH > EPS) s.free.push({ x: fr.x, y: fr.y + h + kerf, w: fr.w, h: topH });
+      if (rightW > EPS) s.free.push({ x: fr.x + w + kerf, y: fr.y, w: rightW, h });
+    }
+    prune(s);
+  };
+  const sorted = [...items].sort(sortFn);
+  for (const it of sorted) {
+    let best = null;
+    for (const s of sheets) {
+      for (const fr of s.free) {
+        const orientations = [{ w: it.w, h: it.h, rotated: false }];
+        if (it.canRotate && it.w !== it.h) orientations.push({ w: it.h, h: it.w, rotated: true });
+        for (const o of orientations) {
+          if (o.w <= fr.w + EPS && o.h <= fr.h + EPS) {
+            const sc = score(fr, o.w, o.h);
+            if (!best || sc < best.sc) best = { s, fr, ...o, sc };
+          }
+        }
+      }
+    }
+    if (best) { place(best.s, best.fr, it, best.w, best.h, best.rotated); continue; }
+    if (sheets.length < maxSheets && fitsEmpty(it)) {
+      const s = newSheet(), fr = s.free[0];
+      const rotated = !(it.w <= usableW + EPS && it.h <= usableH + EPS) ||
+        (it.canRotate && (cfg.sheetW >= cfg.sheetH) !== (it.w >= it.h) && it.h <= usableW + EPS && it.w <= usableH + EPS && heuristic === "bottomleft");
+      place(s, fr, it, rotated ? it.h : it.w, rotated ? it.w : it.h, rotated);
+      continue;
+    }
+    unplaced.push(it);
+  }
+  const placedArea = sheets.reduce((a, s) => a + s.placements.reduce((x, p) => x + p.w * p.h, 0), 0);
+  const largestFree = sheets.reduce((a, s) => Math.max(a, ...s.free.map(f => f.w * f.h), 0), 0);
+  const freeCount = sheets.reduce((a, s) => a + s.free.length, 0);
+  return { sheets, unplaced, placedArea, largestFree, freeCount };
+}
+function computeCutPlan(cfg) {
+  const items = [];
+  cfg.pieces.forEach((p, pieceIndex) => {
+    for (let i = 0; i < p.qty; i++) items.push({ name: p.name, w: p.w, h: p.h, canRotate: p.canRotate !== false, pieceIndex });
+  });
+  const sorts = [
+    (a, b) => b.w * b.h - a.w * a.h,
+    (a, b) => Math.max(b.w, b.h) - Math.max(a.w, a.h),
+    (a, b) => b.w - a.w || b.h - a.h,
+    (a, b) => b.h - a.h || b.w - a.w,
+    (a, b) => (b.w + b.h) - (a.w + a.h)
+  ];
+  let best = null;
+  for (const sortFn of sorts) for (const heuristic of ["area", "short", "long", "bottomleft"]) for (const splitMode of ["auto", "vertical", "horizontal"]) {
+    const run = cpPackRun(items, cfg, sortFn, heuristic, splitMode);
+    const key = [run.unplaced.length, run.sheets.length, -run.placedArea, -run.largestFree, run.freeCount];
+    if (!best || key.some((v, i) => v !== best.key[i] && key.slice(0, i).every((u, j) => u === best.key[j]) && v < best.key[i])) best = { ...run, key };
+  }
+  const sheetArea = cfg.sheetW * cfg.sheetH;
+  const used = best.sheets.length;
+  const unplacedAgg = [];
+  for (const it of best.unplaced) {
+    const found = unplacedAgg.find(u => u.pieceIndex === it.pieceIndex);
+    if (found) found.qty++; else unplacedAgg.push({ name: it.name, w: it.w, h: it.h, qty: 1, pieceIndex: it.pieceIndex });
+  }
+  const scraps = [];
+  best.sheets.forEach((s, si) => s.free.forEach(f => {
+    if (f.w >= 10 && f.h >= 10) scraps.push({ sheet: si + 1, w: Math.round(f.w * 10) / 10, h: Math.round(f.h * 10) / 10, area: f.w * f.h });
+  }));
+  scraps.sort((a, b) => b.area - a.area);
+  return {
+    sheets: best.sheets, used, available: Math.max(0, Math.floor(cfg.sheetQty || 0)),
+    placedCount: items.length - best.unplaced.length, totalCount: items.length,
+    unplaced: unplacedAgg, scraps: scraps.slice(0, 10),
+    utilization: used && sheetArea ? (best.placedArea / (used * sheetArea)) * 100 : 0,
+    placedArea: best.placedArea, sheetW: cfg.sheetW, sheetH: cfg.sheetH, trimMm: cfg.trimMm || 0
+  };
+}
+/*CP-ALGO-END*/
+function cpCalculate() {
+  const cfg = cpConfig();
+  if (!(cfg.sheetW > 0 && cfg.sheetH > 0)) return toast("Informe a medida da chapa");
+  if (cfg.sheetQty < 1) return toast("Informe quantas chapas você tem");
+  if (!cfg.pieces.length) return toast("Adicione pelo menos uma peça com medida e quantidade");
+  const total = cfg.pieces.reduce((a, p) => a + p.qty, 0);
+  if (total > 1000) return toast("Muitas peças de uma vez (máximo 1000)");
+  if ((cfg.trimMm / 10) * 2 >= Math.min(cfg.sheetW, cfg.sheetH)) return toast("Desconto de borda grande demais para a chapa");
+  cp.result = computeCutPlan(cfg);
+  cp.resultStale = false;
+  render(true);
+  setTimeout(() => { const el = document.getElementById("cp-result"); if (el) el.scrollIntoView({ behavior: "smooth", block: "start" }); }, 60);
+}
+function cpLabelLines(p) {
+  const dims = fmtNum(p.w) + " × " + fmtNum(p.h);
+  // fonte em unidades da chapa (cm): tenta nome + medida, senão medida, senão número
+  const fit = (text, lines) => Math.min(p.h / (lines * 1.35), p.w / Math.max(1, text.length * 0.56));
+  let fs = Math.min(9, fit(Math.max(p.name.length, dims.length) === p.name.length ? p.name : dims, 2));
+  if (fs >= 3.4) return { lines: [p.name, dims], fs };
+  fs = Math.min(8, fit(p.name + " " + dims, 1));
+  if (fs >= 3.4) return { lines: [p.name + " " + dims], fs };
+  fs = Math.min(8, fit(dims, 1));
+  if (fs >= 3.2) return { lines: [dims], fs };
+  return { lines: [String(p.pieceIndex + 1)], fs: Math.max(3, Math.min(8, p.h / 1.4, p.w / 1.2)), numbered: true };
+}
+function cpSheetSVG(sheet, result, index) {
+  const W = result.sheetW, H = result.sheetH, trim = (result.trimMm || 0) / 10;
+  let numbered = false;
+  const rects = sheet.placements.map(p => {
+    const label = cpLabelLines(p);
+    if (label.numbered) numbered = true;
+    const cx = p.x + p.w / 2, cy = p.y + p.h / 2;
+    const texts = label.lines.map((line, i) =>
+      `<text x="${cx}" y="${cy + (i - (label.lines.length - 1) / 2) * label.fs * 1.25}" font-size="${label.fs.toFixed(2)}" font-weight="700" fill="#263238" text-anchor="middle" dominant-baseline="middle">${esc(line)}</text>`).join("");
+    return `<g><rect x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" fill="${CP_COLORS[p.pieceIndex % CP_COLORS.length]}" stroke="#455a64" stroke-width="0.45"/>${texts}</g>`;
+  }).join("");
+  const area = sheet.placements.reduce((a, p) => a + p.w * p.h, 0);
+  const pct = W * H ? (area / (W * H)) * 100 : 0;
+  return { numbered, html: `<div class="cp-sheet"><div class="cp-sheet-title">Chapa ${index + 1} · ${fmtNum(W)} × ${fmtNum(H)} cm · aproveitamento ${fmtNum(pct)}%</div>
+    <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;background:#fafafa;border:1.5px solid #90a4ae;border-radius:8px" role="img" aria-label="Desenho da chapa ${index + 1}">
+      <defs><pattern id="cp-hatch-${index}" width="7" height="7" patternTransform="rotate(45)" patternUnits="userSpaceOnUse"><rect width="7" height="7" fill="#eceff1"/><line x1="0" y1="0" x2="0" y2="7" stroke="#b0bec5" stroke-width="1.6"/></pattern></defs>
+      <rect x="0" y="0" width="${W}" height="${H}" fill="url(#cp-hatch-${index})"/>
+      ${trim > 0 ? `<rect x="${trim}" y="${trim}" width="${W - trim * 2}" height="${H - trim * 2}" fill="none" stroke="#b45309" stroke-width="0.5" stroke-dasharray="3 2"/>` : ""}
+      ${rects}
+    </svg></div>` };
+}
+function cpResultHTML() {
+  const r = cp.result;
+  if (!r) return "";
+  const sheets = r.sheets.map((s, i) => cpSheetSVG(s, r, i));
+  const cfg = cpConfig();
+  return `<div id="cp-result">
+    <h2 class="sec">Resultado ${cp.resultStale ? '<span class="badge warn">medidas mudaram — calcule de novo</span>' : ""}</h2>
+    <div class="card">
+      <div class="grid2">
+        <div class="stat"><span>Chapas usadas</span><b>${r.used} de ${r.available}</b></div>
+        <div class="stat"><span>Aproveitamento</span><b>${fmtNum(r.utilization)}%</b></div>
+        <div class="stat"><span>Peças encaixadas</span><b>${r.placedCount} de ${r.totalCount}</b></div>
+        <div class="stat"><span>Medida da chapa</span><b style="font-size:16px">${fmtNum(r.sheetW)} × ${fmtNum(r.sheetH)} cm</b></div>
+      </div>
+      ${r.unplaced.length ? `<div class="cp-alert">⚠️ <b>Não coube:</b> ${r.unplaced.map(u => `${esc(u.name)} (${fmtNum(u.w)} × ${fmtNum(u.h)} cm) × ${u.qty}`).join(" · ")}. Confira a medida, a trava de giro ou aumente a quantidade de chapas.</div>` : `<p class="meta" style="margin-top:10px">✅ Todas as peças couberam.</p>`}
+      ${r.scraps.length ? `<p class="meta" style="margin-top:8px"><b>Sobras reaproveitáveis:</b> ${r.scraps.map(s => `chapa ${s.sheet}: ${fmtNum(s.w)} × ${fmtNum(s.h)} cm`).join(" · ")}</p>` : ""}
+      ${sheets.some(s => s.numbered) ? `<p class="meta" style="margin-top:8px"><b>Legenda dos números:</b> ${cfg.pieces.map((p, i) => `${i + 1} = ${esc(p.name)} (${fmtNum(p.w)} × ${fmtNum(p.h)})`).join(" · ")}</p>` : ""}
+      <button class="btn" style="margin-top:12px" onclick="shareCutPlan()">📷 Compartilhar foto do plano</button>
+    </div>
+    ${sheets.map(s => s.html).join("")}
+  </div>`;
+}
+function cpServiceLabel(s) { return (clientName(s.clientId) || s.clientName || "Cliente") + " — " + s.description; }
+function vCorte() {
+  const plans = [...(db.cutPlans || [])].sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
+  const stockOptions = db.stock.filter(i => i.unit === "chapa" || /mdf|madeira|compensado/i.test(i.category + " " + i.name));
+  const stockList = stockOptions.length ? stockOptions : db.stock;
+  const services = [...db.services].sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+  $("#view").innerHTML = `
+    <div class="row" style="align-items:center"><button class="btn sec small noflex" onclick="tab='inicio';render()">← Início</button>
+      <div class="grow" style="display:flex;align-items:center;gap:10px">${sawBladeSVG(42)}<div><div class="title" style="font-size:19px">Plano de Corte</div><div class="meta">Ferramentas da marcenaria</div></div></div></div>
+    ${plans.length ? `<h2 class="sec">Planos salvos</h2><div class="card">${plans.map(p => {
+      const svc = db.services.find(s => s.id === p.serviceId);
+      return `<div class="item tapcard" title="Toque para abrir" onclick="cpLoad('${p.id}')"><div class="grow">
+        <div class="title">${esc(p.name)} <span class="pencil">✎</span></div>
+        <div class="meta">${svc ? esc(cpServiceLabel(svc)) + " · " : ""}${(p.pieces || []).reduce((a, x) => a + (x.qty || 0), 0)} peças · ${p.sheetQty || 0} chapa(s) de ${fmtNum(p.sheetW || 0)} × ${fmtNum(p.sheetH || 0)} cm${p.updatedBy ? " · por " + esc(p.updatedBy) : ""}</div></div>
+        <button class="btn danger small noflex" onclick="event.stopPropagation();cpDelete('${p.id}')">Excluir</button></div>`;
+    }).join("")}</div>` : ""}
+    <h2 class="sec">${cp.id ? "Editar plano" : "Novo plano"}</h2>
+    <div class="card">
+      <label>Nome do plano</label><input value="${esc(cp.name)}" placeholder="Ex.: Cozinha da Maria" oninput="cpSet('name',this.value)">
+      <label>Serviço / cliente (opcional)</label>
+      <select onchange="cpSet('serviceId',this.value)"><option value="">— sem vínculo —</option>
+        ${services.map(s => `<option value="${s.id}" ${s.id === cp.serviceId ? "selected" : ""}>${esc(cpServiceLabel(s))}</option>`).join("")}</select>
+      <label>Puxar chapas do estoque (opcional)</label>
+      <select onchange="cpStock(this.value)"><option value="">— informar manualmente —</option>
+        ${stockList.map(i => `<option value="${i.id}" ${i.id === cp.stockItemId ? "selected" : ""}>${esc(i.name)} — ${esc(fmtQty(i))} ${esc(i.unit)} em estoque</option>`).join("")}</select>
+      ${cp.stockName ? `<p class="meta">Quantidade puxada de <b>${esc(cp.stockName)}</b>. O estoque não é baixado automaticamente.</p>` : ""}
+      <div class="grid2">
+        <div><label>Largura da chapa (cm)</label><input inputmode="decimal" value="${esc(cp.sheetW)}" oninput="cpSet('sheetW',this.value)"></div>
+        <div><label>Altura da chapa (cm)</label><input inputmode="decimal" value="${esc(cp.sheetH)}" oninput="cpSet('sheetH',this.value)"></div>
+        <div><label>Quantidade de chapas</label><input inputmode="numeric" value="${esc(cp.sheetQty)}" oninput="cpSet('sheetQty',this.value)"></div>
+        <div><label>Espessura do corte (mm)</label><input inputmode="decimal" value="${esc(cp.kerfMm)}" oninput="cpSet('kerfMm',this.value)"></div>
+        <div><label>Desconto de borda (mm)</label><input inputmode="decimal" value="${esc(cp.trimMm)}" oninput="cpSet('trimMm',this.value)"></div>
+      </div>
+      <p class="meta">O desconto de borda tira essa medida de cada lado da chapa, para esquadrejar. Deixe 0 se não for usar.</p>
+    </div>
+    <h2 class="sec">Peças para cortar</h2>
+    ${cp.pieces.map((p, i) => `<div class="card cp-piece">
+      <div class="row"><input class="grow" value="${esc(p.name)}" placeholder="Nome da peça (ex.: Lateral)" oninput="cpPieceSet(${i},'name',this.value)">
+      <button class="btn danger small noflex" onclick="cpRemovePiece(${i})" aria-label="Remover peça">✕</button></div>
+      <div class="cp-piece-grid">
+        <div><label>Largura (cm)</label><input inputmode="decimal" value="${esc(p.w)}" placeholder="0" oninput="cpPieceSet(${i},'w',this.value)"></div>
+        <div><label>Altura (cm)</label><input inputmode="decimal" value="${esc(p.h)}" placeholder="0" oninput="cpPieceSet(${i},'h',this.value)"></div>
+        <div><label>Qtd.</label><input inputmode="numeric" value="${esc(p.qty)}" oninput="cpPieceSet(${i},'qty',this.value)"></div>
+      </div>
+      <label class="cp-check"><input type="checkbox" ${p.canRotate !== false ? "checked" : ""} onchange="cpPieceSet(${i},'canRotate',this.checked)"> Pode girar a peça (sem trava do veio)</label>
+    </div>`).join("")}
+    <button class="btn sec" onclick="cpAddPiece()">+ Adicionar peça</button>
+    <button class="btn" style="margin-top:10px" onclick="cpCalculate()">Calcular plano de corte</button>
+    <div class="row" style="margin-top:10px">
+      <button class="btn sec" onclick="cpSave()">💾 Salvar plano</button>
+      <button class="btn sec" onclick="cpNew();render()">Novo plano</button>
+    </div>
+    ${cpResultHTML()}`;
+}
+function cpSave() {
+  const cfg = cpConfig();
+  if (!cfg.pieces.length) return toast("Adicione pelo menos uma peça antes de salvar");
+  let name = (cp.name || "").trim();
+  if (!name) {
+    const svc = db.services.find(s => s.id === cp.serviceId);
+    name = svc ? cpServiceLabel(svc) : "Plano de corte " + fmtDate(todayISO());
+    cp.name = name;
+  }
+  const data = { name, serviceId: cp.serviceId || "", stockItemId: cp.stockItemId || "", stockName: cp.stockName || "", ...cfg };
+  db.cutPlans = db.cutPlans || [];
+  if (cp.id && db.cutPlans.some(p => p.id === cp.id)) Object.assign(db.cutPlans.find(p => p.id === cp.id), stamp(data));
+  else { const rec = stamp({ id: uid(), ...data }); db.cutPlans.push(rec); cp.id = rec.id; }
+  scheduleSave(); render(true); toast("Plano de corte salvo 💾");
+}
+function cpLoad(id) {
+  const p = (db.cutPlans || []).find(x => x.id === id); if (!p) return;
+  cp = { id: p.id, name: p.name || "", serviceId: p.serviceId || "", stockItemId: p.stockItemId || "", stockName: p.stockName || "",
+    sheetW: p.sheetW, sheetH: p.sheetH, sheetQty: p.sheetQty, kerfMm: p.kerfMm ?? 3, trimMm: p.trimMm ?? 0,
+    pieces: (p.pieces && p.pieces.length ? p.pieces : [cpBlankPiece()]).map(x => ({ ...x })), result: null, resultStale: false };
+  cp.result = computeCutPlan(cpConfig());
+  render();
+}
+function cpDelete(id) {
+  const p = (db.cutPlans || []).find(x => x.id === id); if (!p) return;
+  if (!confirm("Excluir o plano “" + p.name + "”?")) return;
+  db.cutPlans = db.cutPlans.filter(x => x.id !== id);
+  if (cp.id === id) cpNew();
+  scheduleSave(); render(true); toast("Plano excluído");
+}
+async function cutPlanImageBlob() {
+  const r = cp.result, cfg = cpConfig();
+  const W = 1240, PAD = 60, CW = W - PAD * 2;
+  const F = (weight, size) => `${weight} ${size}px system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif`;
+  const svc = db.services.find(s => s.id === cp.serviceId);
+  const title = (cp.name || "").trim() || "Plano de Corte";
+  const summary = [
+    `${r.used} de ${r.available} chapa(s) de ${fmtNum(r.sheetW)} × ${fmtNum(r.sheetH)} cm · aproveitamento ${fmtNum(r.utilization)}%`,
+    `Peças: ${r.placedCount} de ${r.totalCount} · corte de ${fmtNum(cfg.kerfMm)} mm${cfg.trimMm ? " · desconto de borda " + fmtNum(cfg.trimMm) + " mm" : ""}`,
+    svc ? cpServiceLabel(svc) : "",
+    r.unplaced.length ? "NÃO COUBE: " + r.unplaced.map(u => `${u.name} ${fmtNum(u.w)}×${fmtNum(u.h)} ×${u.qty}`).join(" · ") : "Todas as peças couberam.",
+    r.scraps.length ? "Sobras: " + r.scraps.map(s => `chapa ${s.sheet} ${fmtNum(s.w)}×${fmtNum(s.h)}`).join(" · ") : ""
+  ].filter(Boolean);
+  const sheetHpx = CW * (r.sheetH / r.sheetW);
+  const H = PAD + 64 + summary.length * 42 + 26 + r.sheets.length * (44 + sheetHpx + 30) + PAD;
+  const canvas = document.createElement("canvas");
+  canvas.width = W; canvas.height = Math.ceil(H);
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, W, canvas.height);
+  ctx.textBaseline = "top"; ctx.textAlign = "left";
+  let y = PAD;
+  ctx.fillStyle = "#1b3a1e"; ctx.font = F(800, 48);
+  ctx.fillText(title.slice(0, 42), PAD, y); y += 64;
+  ctx.fillStyle = "#37474f"; ctx.font = F(600, 32);
+  for (const line of summary) { ctx.fillText(line.slice(0, 72), PAD, y); y += 42; }
+  y += 26;
+  const scale = CW / r.sheetW;
+  r.sheets.forEach((sheet, si) => {
+    ctx.fillStyle = "#1b3a1e"; ctx.font = F(800, 34);
+    ctx.fillText("Chapa " + (si + 1), PAD, y); y += 44;
+    ctx.save();
+    ctx.beginPath(); ctx.rect(PAD, y, CW, sheetHpx); ctx.clip();
+    ctx.fillStyle = "#eceff1"; ctx.fillRect(PAD, y, CW, sheetHpx);
+    ctx.strokeStyle = "#b0bec5"; ctx.lineWidth = 2;
+    for (let hx = -sheetHpx; hx < CW; hx += 26) { ctx.beginPath(); ctx.moveTo(PAD + hx, y + sheetHpx); ctx.lineTo(PAD + hx + sheetHpx, y); ctx.stroke(); }
+    for (const p of sheet.placements) {
+      const x = PAD + p.x * scale, py = y + p.y * scale, w = p.w * scale, h = p.h * scale;
+      ctx.fillStyle = CP_COLORS[p.pieceIndex % CP_COLORS.length];
+      ctx.fillRect(x, py, w, h);
+      ctx.strokeStyle = "#455a64"; ctx.lineWidth = 2.4; ctx.strokeRect(x, py, w, h);
+      const label = cpLabelLines(p);
+      ctx.fillStyle = "#263238"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      const fsPx = label.fs * scale;
+      if (fsPx >= 13) {
+        ctx.font = F(700, fsPx);
+        label.lines.forEach((line, i) => ctx.fillText(line, x + w / 2, py + h / 2 + (i - (label.lines.length - 1) / 2) * fsPx * 1.25, Math.max(10, w - 8)));
+      }
+      ctx.textAlign = "left"; ctx.textBaseline = "top";
+    }
+    ctx.restore();
+    ctx.strokeStyle = "#78909c"; ctx.lineWidth = 3; ctx.strokeRect(PAD, y, CW, sheetHpx);
+    y += sheetHpx + 30;
+  });
+  return new Promise((res, rej) => canvas.toBlob(b => b ? res(b) : rej(new Error("canvas")), "image/png"));
+}
+async function shareCutPlan() {
+  if (!cp.result) return toast("Calcule o plano primeiro");
+  if (cp.resultStale) return toast("As medidas mudaram — calcule de novo antes de compartilhar");
+  try {
+    toast("Gerando foto do plano… 📷");
+    const blob = await cutPlanImageBlob();
+    const slug = ((cp.name || "plano-de-corte").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "")) || "plano-de-corte";
+    const file = new File([blob], `plano-de-corte-${slug}.png`, { type: "image/png" });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      await navigator.share({ files: [file], title: "Plano de Corte — JOART Marcenaria" });
+    } else {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob); a.download = file.name;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+      toast("Foto do plano baixada 📷");
+    }
+  } catch (e) {
+    if (e && e.name === "AbortError") return;
+    toast("Não consegui gerar a foto do plano");
+  }
+}
+
 
 /* ---------- Recibo ---------- */
 function receiptHTML(s) {
