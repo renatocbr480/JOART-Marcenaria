@@ -175,7 +175,7 @@ function toast(msg) { const t = document.createElement("div"); t.className = "to
 function savebar(msg, cls) { const b = $("#savebar"); b.textContent = msg; b.className = cls || ""; if (cls === "ok") setTimeout(() => { if (b.textContent === msg) b.classList.add("hidden"); }, 2200); }
 function stamp(rec) { rec.updatedBy = user ? (user.displayName || user.email) : ""; rec.updatedAt = new Date().toISOString(); if (!rec.createdBy) rec.createdBy = rec.updatedBy; return rec; }
 function cacheSave() {
-  if (!db || !user) return;
+  if (!db || !user || silentLoggedOut) return; // salvamento em andamento não repovoa o cache depois do logout
   try { localStorage.setItem("joart-cache", JSON.stringify({ db, folderId, fileId, folderLink, folderOwnerEmail, loadedModified,
     user: { displayName: user.displayName || "", email: user.email || "", photoURL: user.photoURL || "" }, savedAt: Date.now() })); } catch (e) {}
 }
@@ -203,13 +203,13 @@ function setToken(t, expiresInSec) { if (!t) return; accessToken = t; const secs
 const GOOGLE_OAUTH_CLIENT_ID = "833694130926-org4agvtgpdrnkarah9o37dt46bkalpb.apps.googleusercontent.com";
 const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive";
 let gisTokenClient = null, gisLoadPromise = null, silentRenewPromise = null;
-let silentRenewTimer = null, silentLastFailAt = 0, silentLoggedOut = false;
+let silentRenewTimer = null, silentLastFailAt = 0, silentLastOkAt = 0, silentLoggedOut = false;
 function loadGis() {
   if (window.google && google.accounts && google.accounts.oauth2) return Promise.resolve(true);
   if (gisLoadPromise) return gisLoadPromise;
   gisLoadPromise = new Promise(resolve => {
     const done = ok => resolve(!!ok);
-    const t = setTimeout(() => done(false), 8000);
+    const t = setTimeout(() => { gisLoadPromise = null; done(false); }, 8000);
     const sc = document.createElement("script");
     sc.src = "https://accounts.google.com/gsi/client"; sc.async = true; sc.defer = true;
     sc.onload = () => { clearTimeout(t); done(window.google && google.accounts && google.accounts.oauth2); };
@@ -229,6 +229,7 @@ async function trySilentRenew() {
   if (tokenValid() && tokenExp - Date.now() > 5 * 60 * 1000) { scheduleSilentRenew(); return true; }
   if (silentRenewPromise) return silentRenewPromise;
   if (Date.now() - silentLastFailAt < 10 * 60 * 1000) return false;
+  if (!tokenValid() && Date.now() - silentLastOkAt < 120000) return false; // token recém-renovado já caiu: sem loop 401↔renovação
   const email = (auth.currentUser.email || "").toLowerCase();
   if (!email) return false;
   silentRenewPromise = (async () => {
@@ -250,6 +251,15 @@ async function trySilentRenew() {
       });
       if (!resp) throw new Error("renovação silenciosa não autorizada");
       if (silentLoggedOut || !auth.currentUser || (auth.currentUser.email || "").toLowerCase() !== email) return false;
+      /* login_hint é só uma dica: confere escopo e dono do token antes de aceitar,
+         para nunca usar o Drive de outra conta logada no aparelho. */
+      if (resp.scope && !resp.scope.split(/\s+/).includes(DRIVE_SCOPE)) throw new Error("renovação sem o escopo do Drive");
+      const aboutRes = await fetch("https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)", { headers: { Authorization: "Bearer " + resp.access_token } });
+      if (!aboutRes.ok) throw new Error("não consegui conferir o dono do token renovado");
+      const about = await aboutRes.json();
+      if (((about.user && about.user.emailAddress) || "").toLowerCase() !== email) throw new Error("token renovado é de outra conta");
+      if (silentLoggedOut || !auth.currentUser || (auth.currentUser.email || "").toLowerCase() !== email) return false;
+      silentLastOkAt = Date.now();
       setToken(resp.access_token, resp.expires_in);
       showReconnect(false);
       if (db && fileId) {
@@ -259,6 +269,9 @@ async function trySilentRenew() {
       return true;
     } catch (e) {
       silentLastFailAt = Date.now();
+      /* Nova tentativa automática quando o cooldown acabar, mesmo com o
+         aplicativo aberto na mesma tela (sem depender de trocar de tela). */
+      if (!silentLoggedOut) { clearTimeout(silentRenewTimer); silentRenewTimer = setTimeout(() => { trySilentRenew(); }, 10 * 60 * 1000 + 5000); }
       if (db && !tokenValid()) showReconnect(true);
       return false;
     } finally { silentRenewPromise = null; }
@@ -298,7 +311,7 @@ $("#btn-retry").onclick = () => { if (tokenValid()) startApp(); else signIn(); }
 /* ---------- Drive API ---------- */
 async function drive(url, opts = {}, retry = true) {
   const r = await fetch(url, { ...opts, headers: { Authorization: "Bearer " + accessToken, ...(opts.headers || {}) } });
-  if (r.status === 401) { accessToken = null; tokenExp = 0; localStorage.removeItem("joart-token"); localStorage.removeItem("joart-token-exp"); if (db) showReconnect(true); trySilentRenew(); throw new Error("Acesso ao Drive expirado — toque em Reconectar."); }
+  if (r.status === 401) { accessToken = null; tokenExp = 0; localStorage.removeItem("joart-token"); localStorage.removeItem("joart-token-exp"); if (db) showReconnect(true); if (Date.now() - silentLastOkAt > 120000) trySilentRenew(); throw new Error("Acesso ao Drive expirado — toque em Reconectar."); }
   if (!r.ok) { const t = await r.text(); throw new Error("Drive " + r.status + ": " + t.slice(0, 300)); }
   return r;
 }
@@ -372,7 +385,7 @@ function isEditingNow() {
 }
 async function saveNow() {
   clearTimeout(saveTimer); saveTimer = null;
-  if (!tokenValid()) { setPending(true); cacheSave(); showReconnect(true); savebar("Alterações guardadas neste aparelho — reconecte ao Drive para sincronizar.", "err"); return; }
+  if (!tokenValid()) { setPending(true); cacheSave(); showReconnect(true); trySilentRenew(); savebar("Alterações guardadas neste aparelho — reconecte ao Drive para sincronizar.", "err"); return; }
   if (saving) { dirtyWhileSaving = true; return; }
   saving = true; savebar("Salvando no Drive…");
   try {
