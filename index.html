@@ -198,7 +198,77 @@ async function signIn() {
     user = res.user; showReconnect(false); await startApp();
   } catch (e) { $("#login-msg").textContent = "Não consegui entrar: " + (e.message || e); toast("Não consegui reconectar: " + (e.message || e)); }
 }
-function setToken(t) { if (!t) return; accessToken = t; tokenExp = Date.now() + 50 * 60 * 1000; localStorage.setItem("joart-token", t); localStorage.setItem("joart-token-exp", String(tokenExp)); sessionStorage.removeItem("joart-token"); sessionStorage.removeItem("joart-token-exp"); }
+function setToken(t, expiresInSec) { if (!t) return; accessToken = t; const secs = Math.min(55 * 60, Math.max(60, (Number(expiresInSec) || 3600) - 300)); tokenExp = Date.now() + secs * 1000; localStorage.setItem("joart-token", t); localStorage.setItem("joart-token-exp", String(tokenExp)); sessionStorage.removeItem("joart-token"); sessionStorage.removeItem("joart-token-exp"); silentLastFailAt = 0; scheduleSilentRenew(); }
+/* ---------- Renovação silenciosa do acesso ao Drive (GIS) ---------- */
+const GOOGLE_OAUTH_CLIENT_ID = "833694130926-org4agvtgpdrnkarah9o37dt46bkalpb.apps.googleusercontent.com";
+const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive";
+let gisTokenClient = null, gisLoadPromise = null, silentRenewPromise = null;
+let silentRenewTimer = null, silentLastFailAt = 0, silentLoggedOut = false;
+function loadGis() {
+  if (window.google && google.accounts && google.accounts.oauth2) return Promise.resolve(true);
+  if (gisLoadPromise) return gisLoadPromise;
+  gisLoadPromise = new Promise(resolve => {
+    const done = ok => resolve(!!ok);
+    const t = setTimeout(() => done(false), 8000);
+    const sc = document.createElement("script");
+    sc.src = "https://accounts.google.com/gsi/client"; sc.async = true; sc.defer = true;
+    sc.onload = () => { clearTimeout(t); done(window.google && google.accounts && google.accounts.oauth2); };
+    sc.onerror = () => { clearTimeout(t); gisLoadPromise = null; done(false); };
+    document.head.appendChild(sc);
+  });
+  return gisLoadPromise;
+}
+function scheduleSilentRenew() {
+  clearTimeout(silentRenewTimer); silentRenewTimer = null;
+  if (silentLoggedOut || !auth || !auth.currentUser || !tokenExp) return;
+  const delay = Math.max(15000, tokenExp - Date.now() - 5 * 60 * 1000);
+  silentRenewTimer = setTimeout(() => { trySilentRenew(); }, delay);
+}
+async function trySilentRenew() {
+  if (silentLoggedOut || !navigator.onLine || !auth || !auth.currentUser) return false;
+  if (tokenValid() && tokenExp - Date.now() > 5 * 60 * 1000) { scheduleSilentRenew(); return true; }
+  if (silentRenewPromise) return silentRenewPromise;
+  if (Date.now() - silentLastFailAt < 10 * 60 * 1000) return false;
+  const email = (auth.currentUser.email || "").toLowerCase();
+  if (!email) return false;
+  silentRenewPromise = (async () => {
+    try {
+      if (!(await loadGis())) throw new Error("gis indisponível");
+      const resp = await new Promise(resolve => {
+        let settled = false;
+        const finish = v => { if (!settled) { settled = true; resolve(v); } };
+        const timer = setTimeout(() => finish(null), 10000);
+        try {
+          if (!gisTokenClient) gisTokenClient = google.accounts.oauth2.initTokenClient({
+            client_id: GOOGLE_OAUTH_CLIENT_ID, scope: DRIVE_SCOPE,
+            callback: () => {}, error_callback: () => {}
+          });
+          gisTokenClient.callback = r => { clearTimeout(timer); finish(r && r.access_token && !r.error ? r : null); };
+          gisTokenClient.error_callback = () => { clearTimeout(timer); finish(null); };
+          gisTokenClient.requestAccessToken({ prompt: "", login_hint: email });
+        } catch (e) { clearTimeout(timer); finish(null); }
+      });
+      if (!resp) throw new Error("renovação silenciosa não autorizada");
+      if (silentLoggedOut || !auth.currentUser || (auth.currentUser.email || "").toLowerCase() !== email) return false;
+      setToken(resp.access_token, resp.expires_in);
+      showReconnect(false);
+      if (db && fileId) {
+        if (pendingSync) saveNow(); else checkRemoteUpdates();
+        uploadPendingAttachments();
+      } else if (db) { try { await startApp(); } catch (e) { showReconnect(true); } }
+      return true;
+    } catch (e) {
+      silentLastFailAt = Date.now();
+      if (db && !tokenValid()) showReconnect(true);
+      return false;
+    } finally { silentRenewPromise = null; }
+  })();
+  return silentRenewPromise;
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && auth && auth.currentUser && (!tokenValid() || tokenExp - Date.now() <= 5 * 60 * 1000)) trySilentRenew();
+});
+
 async function freshToken() {
   if (!auth || !auth.currentUser) throw new Error("Sem conexão para reconectar agora.");
   const res = await auth.currentUser.reauthenticateWithPopup(provider());
@@ -210,10 +280,10 @@ if (auth) auth.onAuthStateChanged(async u => {
     db = null; folderId = fileId = loadedModified = null; folderLink = ""; folderOwnerEmail = ""; dirtyLocal = false; setPending(false);
     localStorage.removeItem("joart-cache"); sheetStack = []; renderSheet();
   }
-  user = u; cacheSave();
+  user = u; silentLoggedOut = false; cacheSave(); scheduleSilentRenew();
   if (tokenValid()) { try { await startApp(); } catch (e) { if (db) { showApp(); render(true); showReconnect(true); } else showLogin("Sessão expirada. Entre de novo para continuar."); } }
-  else if (db) { showApp(); render(true); showReconnect(true); }
-  else showLogin("Você já está identificado como " + (u.displayName || u.email) + ". Toque em entrar para autorizar o acesso à pasta do Drive.");
+  else if (db) { showApp(); render(true); showReconnect(true); trySilentRenew(); }
+  else { showLogin("Você já está identificado como " + (u.displayName || u.email) + ". Toque em entrar para autorizar o acesso à pasta do Drive."); if (await trySilentRenew()) { try { await startApp(); } catch (e) {} } }
 });
 $("#btn-login").onclick = signIn;
 function showLogin(msg) { $("#login-view").classList.remove("hidden"); $("#app-view").classList.add("hidden"); $("#bottom-nav").classList.add("hidden"); $("#btn-retry").classList.add("hidden"); if (msg) $("#login-msg").textContent = msg; }
@@ -228,7 +298,7 @@ $("#btn-retry").onclick = () => { if (tokenValid()) startApp(); else signIn(); }
 /* ---------- Drive API ---------- */
 async function drive(url, opts = {}, retry = true) {
   const r = await fetch(url, { ...opts, headers: { Authorization: "Bearer " + accessToken, ...(opts.headers || {}) } });
-  if (r.status === 401) { accessToken = null; tokenExp = 0; localStorage.removeItem("joart-token"); localStorage.removeItem("joart-token-exp"); if (db) showReconnect(true); throw new Error("Acesso ao Drive expirado — toque em Reconectar."); }
+  if (r.status === 401) { accessToken = null; tokenExp = 0; localStorage.removeItem("joart-token"); localStorage.removeItem("joart-token-exp"); if (db) showReconnect(true); trySilentRenew(); throw new Error("Acesso ao Drive expirado — toque em Reconectar."); }
   if (!r.ok) { const t = await r.text(); throw new Error("Drive " + r.status + ": " + t.slice(0, 300)); }
   return r;
 }
@@ -342,7 +412,7 @@ async function checkRemoteUpdates() {
   } catch (e) { /* sem rede/token: tenta de novo no próximo ciclo */ }
   finally { checkingRemote = false; }
 }
-window.addEventListener("online", () => { if (pendingSync && tokenValid() && db && fileId) saveNow(); else checkRemoteUpdates(); if (tokenValid()) uploadPendingAttachments(); });
+window.addEventListener("online", async () => { if (!tokenValid()) await trySilentRenew(); if (pendingSync && tokenValid() && db && fileId) saveNow(); else checkRemoteUpdates(); if (tokenValid()) uploadPendingAttachments(); });
 function startSyncPolling() {
   if (syncTimer) return;
   syncTimer = setInterval(checkRemoteUpdates, 15000);
@@ -624,6 +694,7 @@ function vAjustes() {
 }
 async function reloadData() { if (!tokenValid()) { showReconnect(true); toast("Reconecte ao Drive para recarregar."); return; } savebar("Recarregando do Drive…"); try { await loadData(); render(); savebar("Dados recarregados ✓", "ok"); } catch (e) { savebar("Erro ao recarregar: " + e.message, "err"); } }
 async function logout() {
+  silentLoggedOut = true; clearTimeout(silentRenewTimer); silentRenewTimer = null;
   ["joart-token", "joart-token-exp", "joart-cache", "joart-pending"].forEach(k => localStorage.removeItem(k));
   sessionStorage.removeItem("joart-token"); sessionStorage.removeItem("joart-token-exp");
   try { await auth.signOut(); } catch (e) {}
