@@ -158,7 +158,7 @@ let user = null, accessToken = localStorage.getItem("joart-token") || sessionSto
 let tokenExp = +localStorage.getItem("joart-token-exp") || +sessionStorage.getItem("joart-token-exp") || 0;
 let pendingSync = localStorage.getItem("joart-pending") === "1";
 const tokenValid = () => !!accessToken && Date.now() < tokenExp;
-let db = null, folderId = null, fileId = null, loadedModified = null, folderLink = "", folderOwnerEmail = "";
+let db = null, baseDb = null, folderId = null, fileId = null, loadedModified = null, folderLink = "", folderOwnerEmail = "";
 let tab = "inicio", saveTimer = null, saving = false, dirtyWhileSaving = false;
 let dirtyLocal = pendingSync, noAccess = false;
 let syncTimer = null, checkingRemote = false, remoteUpdatePending = null, remoteNotifiedFor = null;
@@ -176,8 +176,10 @@ function savebar(msg, cls) { const b = $("#savebar"); b.textContent = msg; b.cla
 function stamp(rec) { rec.updatedBy = user ? (user.displayName || user.email) : ""; rec.updatedAt = new Date().toISOString(); if (!rec.createdBy) rec.createdBy = rec.updatedBy; return rec; }
 function cacheSave() {
   if (!db || !user || silentLoggedOut) return; // salvamento em andamento não repovoa o cache depois do logout
-  try { localStorage.setItem("joart-cache", JSON.stringify({ db, folderId, fileId, folderLink, folderOwnerEmail, loadedModified,
-    user: { displayName: user.displayName || "", email: user.email || "", photoURL: user.photoURL || "" }, savedAt: Date.now() })); } catch (e) {}
+  const payload = { db, baseDb, folderId, fileId, folderLink, folderOwnerEmail, loadedModified,
+    user: { displayName: user.displayName || "", email: user.email || "", photoURL: user.photoURL || "" }, savedAt: Date.now() };
+  try { localStorage.setItem("joart-cache", JSON.stringify(payload)); }
+  catch (e) { try { payload.baseDb = null; localStorage.setItem("joart-cache", JSON.stringify(payload)); } catch (e2) {} }
 }
 function setPending(v) { pendingSync = v; if (v) localStorage.setItem("joart-pending", "1"); else localStorage.removeItem("joart-pending"); }
 function showReconnect(show) { const b = $("#reconnect-bar"); if (b) b.classList.toggle("hidden", !show); }
@@ -290,7 +292,7 @@ async function freshToken() {
 if (auth) auth.onAuthStateChanged(async u => {
   if (!u) { if (!db) showLogin(); return; }
   if (db && user && user.email && u.email && user.email !== u.email) {
-    db = null; folderId = fileId = loadedModified = null; folderLink = ""; folderOwnerEmail = ""; dirtyLocal = false; setPending(false);
+    db = null; baseDb = null; folderId = fileId = loadedModified = null; folderLink = ""; folderOwnerEmail = ""; dirtyLocal = false; setPending(false);
     localStorage.removeItem("joart-cache"); sheetStack = []; renderSheet();
   }
   user = u; silentLoggedOut = false; cacheSave(); scheduleSilentRenew();
@@ -362,7 +364,7 @@ async function createDataFile() {
   const f = await driveJSON("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id,modifiedTime", {
     method: "POST", headers: { "Content-Type": "multipart/related; boundary=" + boundary }, body
   });
-  fileId = f.id; loadedModified = f.modifiedTime;
+  fileId = f.id; loadedModified = f.modifiedTime; baseDb = cloneDb(db);
 }
 async function loadData(guardRemote) {
   const meta = await driveJSON(`https://www.googleapis.com/drive/v3/files/${fileId}?fields=modifiedTime&supportsAllDrives=true`);
@@ -371,7 +373,8 @@ async function loadData(guardRemote) {
   // Atualização automática: se a pessoa começou a alterar/editar enquanto baixava,
   // não sobrescreve o que ela está fazendo — adia para a próxima verificação.
   if (guardRemote && (dirtyLocal || pendingSync || saving || sheetStack.length || isEditingNow())) { remoteUpdatePending = meta.modifiedTime; return false; }
-  db = parsed; loadedModified = meta.modifiedTime; remoteUpdatePending = null;
+  db = parsed; baseDb = cloneDb(parsed); loadedModified = meta.modifiedTime; remoteUpdatePending = null;
+  dirtyLocal = false; setPending(false);
   normalize(); cacheSave(); return true;
 }
 function normalize() {
@@ -383,27 +386,157 @@ function isEditingNow() {
   const a = document.activeElement;
   return !!(a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && a.closest && a.closest("#view"));
 }
+/*MERGE-LOGIC-START*/
+/* Correção 2026-12-21 (perda de dados): quando outra pessoa salvou no Drive
+   enquanto este aparelho tinha alterações pendentes, mescla os dois lados
+   (base = última versão conhecida do Drive, local, remoto) em vez de
+   descartar as alterações locais. Registro alterado dos dois lados fica com
+   a versão mais recente (updatedAt) e a pessoa é avisada na tela. */
+const cloneDb = o => (o ? JSON.parse(JSON.stringify(o)) : null);
+const sameJSON = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+function mergeAttachments(localAtt, remoteAtt) {
+  const byId = new Map();
+  for (const a of remoteAtt || []) if (a && a.id) byId.set(a.id, a);
+  for (const a of localAtt || []) {
+    if (!a || !a.id) continue;
+    const r = byId.get(a.id);
+    /* Anexo já guardado no Drive ganha do pendente; pendente local mantém o
+       localId que aponta para o arquivo guardado neste aparelho. */
+    if (!r || (r.pending && !a.pending) || (r.pending && a.pending && a.localId)) byId.set(a.id, a);
+  }
+  const seenNoId = new Set(), noId = [];
+  for (const a of [...(remoteAtt || []), ...(localAtt || [])]) {
+    if (a && a.id) continue;
+    const k = JSON.stringify(a ?? null);
+    if (!seenNoId.has(k)) { seenNoId.add(k); noId.push(a); }
+  }
+  return [...byId.values(), ...noId];
+}
+function mergeCollection(baseList, localList, remoteList, stats) {
+  const base = new Map(), local = new Map(), remote = new Map();
+  for (const r of baseList || []) if (r && r.id) base.set(r.id, r);
+  for (const r of localList || []) if (r && r.id) local.set(r.id, r);
+  for (const r of remoteList || []) if (r && r.id) remote.set(r.id, r);
+  const out = [], seen = new Set(), seenNoId = new Set();
+  const pushNoId = r => {
+    const k = JSON.stringify(r ?? null);
+    if (!seenNoId.has(k)) { seenNoId.add(k); out.push(r); }
+  };
+  const pick = (l, r) => {
+    let winner;
+    if (sameJSON(l, r)) winner = l;
+    else {
+      const b = base.get(l.id);
+      if (b && sameJSON(l, b)) winner = r;       // só o outro lado mudou
+      else if (b && sameJSON(r, b)) winner = l;  // só este aparelho mudou
+      else { // os dois mudaram o mesmo registro (ou sem base): o mais recente fica
+        stats.conflicts++;
+        winner = String(l.updatedAt || "") >= String(r.updatedAt || "") ? l : r;
+      }
+    }
+    if (Array.isArray(l.attachments) || Array.isArray(r.attachments)) {
+      winner = { ...winner, attachments: mergeAttachments(l.attachments, r.attachments) };
+    }
+    return winner;
+  };
+  for (const r of remoteList || []) {
+    if (!r || !r.id) { pushNoId(r); continue; }
+    seen.add(r.id);
+    const l = local.get(r.id), b = base.get(r.id);
+    if (l) out.push(pick(l, r));
+    else if (!b) out.push(r);                    // novo do outro lado
+    else if (!sameJSON(r, b)) { stats.conflicts++; out.push(r); } // excluí aqui, editaram lá: mantém
+    /* senão: excluí aqui e lá não mudou — a exclusão vale */
+  }
+  for (const l of localList || []) {
+    if (!l || !l.id) { pushNoId(l); continue; }
+    if (seen.has(l.id)) continue;
+    const b = base.get(l.id);
+    if (!b) out.push(l);                         // novo deste aparelho
+    else if (!sameJSON(l, b)) { stats.conflicts++; out.push(l); } // excluíram lá, editei aqui: mantém
+    /* senão: excluíram lá e aqui não mudou — a exclusão vale */
+  }
+  return out;
+}
+function mergeStringList(baseList, localList, remoteList) {
+  const b = new Set(baseList || []), l = new Set(localList || []), r = new Set(remoteList || []);
+  const keep = new Set();
+  for (const v of l) if (r.has(v) || !b.has(v)) keep.add(v); // ficou nos dois ou adicionei aqui
+  for (const v of r) if (!b.has(v)) keep.add(v);             // adicionaram lá
+  return [...keep];
+}
+function mergeSettings(baseS, localS, remoteS, stats) {
+  const out = {};
+  const keys = new Set([...Object.keys(remoteS || {}), ...Object.keys(localS || {})]);
+  for (const k of keys) {
+    const bv = baseS ? baseS[k] : undefined, lv = (localS || {})[k], rv = (remoteS || {})[k];
+    if (sameJSON(lv, rv)) { if (lv !== undefined) out[k] = lv; }
+    else if (baseS && sameJSON(lv, bv)) { if (rv !== undefined) out[k] = rv; }
+    else if (baseS && sameJSON(rv, bv)) { if (lv !== undefined) out[k] = lv; }
+    else { stats.conflicts++; out[k] = lv !== undefined ? lv : rv; }
+  }
+  return out;
+}
+function mergeDb(base, local, remote) {
+  const stats = { conflicts: 0 };
+  const out = { ...(remote || {}), ...(local || {}) };
+  out.version = Math.max((local && local.version) || 1, (remote && remote.version) || 1);
+  out.settings = mergeSettings(base && base.settings, local && local.settings, remote && remote.settings, stats);
+  for (const key of ["categories", "locations"]) out[key] = mergeStringList(base && base[key], local && local[key], remote && remote[key]);
+  for (const key of ["clients", "services", "stock", "cutPlans", "purchases"]) {
+    out[key] = mergeCollection(base && base[key], local && local[key], remote && remote[key], stats);
+  }
+  return { merged: out, conflicts: stats.conflicts };
+}
+/*MERGE-LOGIC-END*/
 async function saveNow() {
   clearTimeout(saveTimer); saveTimer = null;
-  if (!tokenValid()) { setPending(true); cacheSave(); showReconnect(true); trySilentRenew(); savebar("Alterações guardadas neste aparelho — reconecte ao Drive para sincronizar.", "err"); return; }
+  if (!tokenValid()) { dirtyLocal = true; setPending(true); cacheSave(); showReconnect(true); trySilentRenew(); savebar("Alterações guardadas neste aparelho — reconecte ao Drive para sincronizar.", "err"); return; }
   if (saving) { dirtyWhileSaving = true; return; }
   saving = true; savebar("Salvando no Drive…");
   try {
-    const meta = await driveJSON(`https://www.googleapis.com/drive/v3/files/${fileId}?fields=modifiedTime&supportsAllDrives=true`);
-    if (loadedModified && meta.modifiedTime > loadedModified) {
-      dirtyLocal = false; setPending(false); await loadData(); render(true);
-      savebar("Alguém alterou os dados — recarreguei a versão mais nova. Confira e repita a alteração se precisar.", "err");
-      toast("Dados atualizados por outra pessoa — recarreguei.");
-      return;
+    let merged = false, conflicts = 0, sent = false;
+    for (let attempt = 0; attempt < 3 && !sent; attempt++) {
+      const meta = await driveJSON(`https://www.googleapis.com/drive/v3/files/${fileId}?fields=modifiedTime&supportsAllDrives=true`);
+      if (loadedModified && meta.modifiedTime > loadedModified) {
+        /* Outra pessoa salvou enquanto este aparelho tinha alterações:
+           mescla os dois lados e reenvia — nunca descarta o que foi feito aqui. */
+        const remote = JSON.parse(await (await drive(`https://www.googleapis.com/drive/v3/files/${fileId}?alt=media&supportsAllDrives=true`)).text());
+        const result = mergeDb(baseDb, db, remote);
+        db = result.merged; conflicts += result.conflicts; merged = true;
+        baseDb = cloneDb(remote); loadedModified = meta.modifiedTime;
+        dirtyLocal = true; setPending(true);
+        normalize(); cacheSave(); if (!sheetStack.length) render(true);
+        continue; // confere de novo antes de enviar a versão mesclada
+      }
+      const snapshot = cloneDb(db);
+      const f = await driveJSON(`https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=media&supportsAllDrives=true&fields=id,modifiedTime`, {
+        method: "PATCH", headers: { "Content-Type": "application/json; charset=UTF-8" }, body: JSON.stringify(snapshot)
+      });
+      loadedModified = f.modifiedTime; baseDb = snapshot;
+      /* Alteração feita durante o envio continua pendente, não some. */
+      const changedDuring = !sameJSON(db, snapshot);
+      dirtyLocal = changedDuring; setPending(changedDuring);
+      cacheSave(); showReconnect(false); sent = true;
+      if (changedDuring) { clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 900); }
+      if (merged) {
+        const msg = conflicts
+          ? "Juntei suas alterações com as de outra pessoa e salvei tudo no Drive ✓ Em " + conflicts + " registro(s) alterado(s) dos dois lados, ficou a versão mais recente — confira."
+          : "Juntei suas alterações com as de outra pessoa e salvei tudo no Drive ✓";
+        savebar(msg, "ok"); toast(msg);
+      } else savebar("Salvo no Drive ✓", "ok");
     }
-    const f = await driveJSON(`https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=media&supportsAllDrives=true&fields=id,modifiedTime`, {
-      method: "PATCH", headers: { "Content-Type": "application/json; charset=UTF-8" }, body: JSON.stringify(db)
-    });
-    loadedModified = f.modifiedTime; dirtyLocal = false; setPending(false); cacheSave(); showReconnect(false); savebar("Salvo no Drive ✓", "ok");
-  } catch (e) { setPending(true); cacheSave(); showReconnect(true); savebar("Sem sincronizar agora — alterações guardadas neste aparelho e enviadas quando a conexão voltar.", "err"); }
+    if (!sent) {
+      /* O Drive mudou de novo durante a mesclagem: mantém tudo pendente aqui
+         e tenta de novo em seguida, sem perder nada. */
+      dirtyLocal = true; setPending(true); cacheSave();
+      savebar("Outra pessoa está alterando os dados agora — suas alterações estão guardadas neste aparelho e serão enviadas em seguida.", "err");
+      clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 5000);
+    }
+  } catch (e) { dirtyLocal = true; setPending(true); cacheSave(); showReconnect(true); savebar("Sem sincronizar agora — alterações guardadas neste aparelho e enviadas quando a conexão voltar.", "err"); }
   finally { saving = false; if (dirtyWhileSaving) { dirtyWhileSaving = false; scheduleSave(); } }
 }
-function scheduleSave() { dirtyLocal = true; cacheSave(); clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 900); }
+function scheduleSave() { dirtyLocal = true; setPending(true); cacheSave(); clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 900); }
 function changed() { render(true); scheduleSave(); }
 
 /* ---------- Sincronização automática entre aparelhos ---------- */
@@ -438,13 +571,13 @@ function applyPendingRemoteUpdate() {
 }
 
 async function startApp() {
-  const hadCache = !!db, prevFileId = fileId;
+  const hadCache = !!db, prevFileId = fileId, prevLoadedModified = loadedModified;
   savebar(hadCache ? "Sincronizando com o Drive…" : "Procurando a pasta “JOART Marcenaria” no Drive…");
   try {
     const result = await findFolderAndFile();
     if (result === "no-access") {
       // Sem compartilhamento: não usa cópia separada nem cache dela
-      db = null; folderId = fileId = loadedModified = null; folderLink = ""; folderOwnerEmail = "";
+      db = null; baseDb = null; folderId = fileId = loadedModified = null; folderLink = ""; folderOwnerEmail = "";
       dirtyLocal = false; setPending(false); localStorage.removeItem("joart-cache");
       sheetStack = []; renderSheet();
       $("#savebar").classList.add("hidden"); showNoAccess(); return;
@@ -452,12 +585,18 @@ async function startApp() {
     noAccess = false;
     if (hadCache && prevFileId && fileId !== prevFileId) {
       // Cache era de outro arquivo (ex.: cópia separada): descarta e carrega o certo
-      db = null; dirtyLocal = false; setPending(false); localStorage.removeItem("joart-cache");
+      db = null; baseDb = null; dirtyLocal = false; setPending(false); localStorage.removeItem("joart-cache");
       sheetStack = []; renderSheet();
       await loadData();
       toast("Conectei à pasta compartilhada da marcenaria ✓");
-    } else if (pendingSync && hadCache) { await saveNow(); }
-    else await loadData();
+    } else {
+      /* Mesmo arquivo: mantém a versão que este aparelho conhecia, para o
+         salvamento perceber se outra pessoa alterou o Drive nesse meio-tempo
+         e mesclar, em vez de passar por cima ou descartar o daqui. */
+      if (hadCache && prevFileId) loadedModified = prevLoadedModified;
+      if (pendingSync && hadCache) await saveNow();
+      else await loadData();
+    }
     normalize(); cacheSave(); showReconnect(false);
   } catch (e) {
     $("#savebar").classList.add("hidden");
@@ -468,6 +607,7 @@ async function startApp() {
   $("#savebar").classList.add("hidden");
   showApp(); render(hadCache && !!db);
   startSyncPolling(); checkRemoteUpdates();
+  if (tokenValid()) uploadPendingAttachments();
 }
 /* ---------- Telas ---------- */
 const statusLabel = { orcamento: "Orçamento", producao: "Em produção", pronto: "Pronto", entregue: "Entregue" };
@@ -705,11 +845,12 @@ function vAjustes() {
       <button class="btn danger small noflex" onclick="event.stopPropagation();removeFromList('locations',${ix})">Excluir</button></div>`).join("")}
       <div class="row" style="margin-top:10px"><input id="new-loc" placeholder="Nova localização (ex.: Bloco F)"><button class="btn small noflex" onclick="addToList('locations','new-loc')">Adicionar</button></div></div>`;
 }
-async function reloadData() { if (!tokenValid()) { showReconnect(true); toast("Reconecte ao Drive para recarregar."); return; } savebar("Recarregando do Drive…"); try { await loadData(); render(); savebar("Dados recarregados ✓", "ok"); } catch (e) { savebar("Erro ao recarregar: " + e.message, "err"); } }
+async function reloadData() { if (!tokenValid()) { showReconnect(true); toast("Reconecte ao Drive para recarregar."); return; } if (dirtyLocal || pendingSync) { toast("Você tem alterações pendentes neste aparelho — vou enviá-las primeiro, sem descartar nada."); saveNow(); return; } savebar("Recarregando do Drive…"); try { await loadData(); render(); savebar("Dados recarregados ✓", "ok"); } catch (e) { savebar("Erro ao recarregar: " + e.message, "err"); } }
 async function logout() {
   silentLoggedOut = true; clearTimeout(silentRenewTimer); silentRenewTimer = null;
   ["joart-token", "joart-token-exp", "joart-cache", "joart-pending"].forEach(k => localStorage.removeItem(k));
   sessionStorage.removeItem("joart-token"); sessionStorage.removeItem("joart-token-exp");
+  try { await attStoreClear(); } catch (e) {}
   try { await auth.signOut(); } catch (e) {}
   location.reload();
 }
@@ -1255,7 +1396,58 @@ let purOcr = null;           // resultado da leitura da foto, em conferência
 let purImport = null;        // conferência da importação pro estoque
 let purchasesFolderId = null;
 let uploadingAttachments = false;
-const pendingAttachmentFiles = {}; // localId -> File (só nesta sessão; o registro pendente fica salvo)
+const pendingAttachmentFiles = {}; // localId -> File (nesta sessão; cópia guardada no aparelho abaixo)
+
+/* Correção 2026-12-21 (perda de dados): o arquivo do anexo pendente fica
+   guardado neste aparelho (IndexedDB), não só na memória. Fechar e reabrir
+   o aplicativo não perde o anexo: ele sobe para o Drive quando der, e o
+   registro da compra nunca fica sem o arquivo por causa de fechar o app. */
+/*ATT-STORE-START*/
+const ATT_IDB_NAME = "joart-anexos-pendentes", ATT_IDB_STORE = "arquivos";
+function attIdbOpen() {
+  return new Promise((resolve, reject) => {
+    if (!window.indexedDB) return reject(new Error("sem IndexedDB neste aparelho"));
+    const req = indexedDB.open(ATT_IDB_NAME, 1);
+    req.onupgradeneeded = () => { req.result.createObjectStore(ATT_IDB_STORE); };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error("não abriu o armazenamento do aparelho"));
+  });
+}
+async function attIdbRun(mode, run) {
+  const idb = await attIdbOpen();
+  try {
+    return await new Promise((resolve, reject) => {
+      const tx = idb.transaction(ATT_IDB_STORE, mode);
+      const req = run(tx.objectStore(ATT_IDB_STORE));
+      let result;
+      if (req) { req.onsuccess = () => { result = req.result; }; req.onerror = () => reject(req.error); }
+      tx.oncomplete = () => resolve(result);
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error("armazenamento interrompido"));
+    });
+  } finally { try { idb.close(); } catch (e) {} }
+}
+const attStorePut = (localId, file) => attIdbRun("readwrite", s => s.put({ name: file.name, type: file.type || "", blob: file }, localId));
+const attStoreDelete = localId => attIdbRun("readwrite", s => s.delete(localId));
+const attStoreClear = () => attIdbRun("readwrite", s => s.clear());
+const attStoreKeys = () => attIdbRun("readonly", s => s.getAllKeys());
+async function attStoreGet(localId) {
+  const rec = await attIdbRun("readonly", s => s.get(localId));
+  if (!rec || !rec.blob) return null;
+  try { return new File([rec.blob], rec.name || "anexo", { type: rec.type || rec.blob.type || "" }); }
+  catch (e) { rec.blob.name = rec.name || "anexo"; return rec.blob; }
+}
+/*ATT-STORE-END*/
+async function persistPendingAttachment(localId, file) {
+  pendingAttachmentFiles[localId] = file;
+  try { await attStorePut(localId, file); return true; }
+  catch (e) { return false; }
+}
+async function forgetPendingAttachment(localId) {
+  if (!localId) return;
+  delete pendingAttachmentFiles[localId];
+  try { await attStoreDelete(localId); } catch (e) {}
+}
 
 /*PUR-LOGIC-START*/
 /* Lógica pura (testável fora do navegador): interpretação do texto do
@@ -1507,7 +1699,7 @@ function purFormHTML() {
     <p class="meta" style="margin-top:10px;font-size:15px">Total da compra: <b id="pur-total">${money(pur.items.reduce((a, x) => a + (x.totalCents || 0), 0))}</b></p>
     <label>Observações</label><textarea rows="2" oninput="purSet('notes',this.value)">${esc(pur.notes)}</textarea>
     <h2 class="sec">Anexos</h2>
-    <p class="meta">Foto, PDF ou qualquer arquivo. Ficam guardados na subpasta <b>“${PURCHASES_FOLDER}”</b>, dentro da pasta “${FOLDER_NAME}” do Drive. Limite prático: 100 MB por arquivo. Sem internet, a compra salva neste aparelho e o anexo fica pendente para enviar quando a conexão voltar.</p>
+    <p class="meta">Foto, PDF ou qualquer arquivo. Ficam guardados na subpasta <b>“${PURCHASES_FOLDER}”</b>, dentro da pasta “${FOLDER_NAME}” do Drive. Limite prático: 100 MB por arquivo. Sem internet, a compra salva neste aparelho e o anexo fica guardado aqui, pendente para enviar quando a conexão voltar — mesmo se fechar o aplicativo.</p>
     ${pur.attachments.length ? `<div class="card">${pur.attachments.map(a => `
       <div class="item"><div class="grow"><div class="title">📎 ${esc(a.name)}</div>
       <div class="meta">${a.pending ? "⏳ Pendente de envio" : "Guardado no Drive"}${a.size ? " · " + purFileSize(a.size) : ""}</div></div>
@@ -1555,8 +1747,11 @@ async function purSave() {
     if (similar && !confirm("Já existe uma compra parecida no histórico: " + (similar.supplier || "Compra") + ", " + purDateLabel(similar) + ", " + money(purchaseTotalCents(similar)) + (similar.importedAt ? " (já importada pro estoque)" : "") + ".\n\nSalvar mesmo assim? Se for o mesmo comprovante registrado duas vezes, importar as duas duplica o estoque.")) return;
   }
   const attachments = pur.attachments.map(a => ({ ...a }));
+  let attNotStored = false;
   for (const nf of pur.newFiles) {
-    pendingAttachmentFiles[nf.localId] = nf.file;
+    /* Guarda o arquivo no aparelho ANTES de sincronizar o registro: fechar
+       o aplicativo não perde o anexo nem deixa a compra sem ele. */
+    if (!(await persistPendingAttachment(nf.localId, nf.file))) attNotStored = true;
     attachments.push({ id: uid(), localId: nf.localId, name: nf.file.name, mimeType: nf.file.type || "", size: nf.file.size, pending: true });
   }
   const data = { date: pur.date || todayISO(), supplier: (pur.supplier || "").trim(), notes: (pur.notes || "").trim(), items, attachments };
@@ -1568,8 +1763,8 @@ async function purSave() {
   pur = null;
   closeSheet(); render(true); scheduleSave();
   if (hadPending) {
-    if (tokenValid() && navigator.onLine) { toast("Compra salva — enviando anexo(s)…"); uploadPendingAttachments(); }
-    else { showReconnect(true); toast("Compra salva neste aparelho. O anexo fica pendente e sobe quando a conexão voltar."); }
+    if (tokenValid() && navigator.onLine) { toast(attNotStored ? "Compra salva — enviando anexo(s) agora; não feche o aplicativo até terminar." : "Compra salva — enviando anexo(s)…"); uploadPendingAttachments(); }
+    else { showReconnect(true); toast(attNotStored ? "Compra salva neste aparelho, mas não consegui guardar o anexo aqui — não feche o aplicativo até ele subir." : "Compra salva neste aparelho. O anexo fica guardado aqui e sobe quando a conexão voltar."); }
   } else toast("Compra salva 🧾");
 }
 function purDetail(id) { if ((db.purchases || []).some(p => p.id === id)) openSheet("", () => purDetailHTML(id)); }
@@ -1593,7 +1788,7 @@ function purDetailHTML(id) {
       <div class="item"><div class="grow"><div class="title">📎 ${esc(a.name)}</div>
       <div class="meta">${a.pending ? "⏳ Pendente de envio — sobe quando a conexão voltar" : "Guardado no Drive"}${a.size ? " · " + purFileSize(a.size) : ""}</div></div>
       ${a.pending
-        ? (pendingAttachmentFiles[a.localId] ? `<button class="btn sec small noflex" onclick="uploadPendingAttachments()">Enviar agora</button>` : `<span class="meta">selecione o arquivo de novo abaixo</span>`)
+        ? `<button class="btn sec small noflex" onclick="uploadPendingAttachments()">Enviar agora</button>`
         : `<a href="${esc(a.webViewLink || ("https://drive.google.com/file/d/" + a.driveId + "/view"))}" target="_blank" rel="noopener"><button class="btn sec small noflex">Abrir</button></a>`}
       <button class="btn danger small noflex" onclick="purRemoveAttachment('${p.id}','${a.id}')">Remover</button></div>`).join("")
       : '<p class="meta">Nenhum anexo nesta compra.</p>'}
@@ -1613,28 +1808,32 @@ function purDelete(id) {
     + (p.importedAt ? "\n\nEla já foi importada pro estoque — excluir NÃO desfaz a importação." : "")
     + ((p.attachments || []).length ? "\n\nOs anexos NÃO serão apagados do Drive; continuam na pasta “" + PURCHASES_FOLDER + "”." : "");
   if (!confirm(msg)) return;
+  for (const a of p.attachments || []) if (a.pending) forgetPendingAttachment(a.localId);
   db.purchases = db.purchases.filter(x => x.id !== id);
   closeSheet(); changed(); toast("Compra excluída do histórico");
 }
 function purRemoveAttachment(purchaseId, attId) {
   const p = (db.purchases || []).find(x => x.id === purchaseId); if (!p) return;
   if (!confirm("Remover este anexo da compra? O arquivo continua guardado na pasta do Drive — só sai da lista desta compra.")) return;
+  const removedAtt = (p.attachments || []).find(a => a.id === attId);
+  if (removedAtt && removedAtt.pending) forgetPendingAttachment(removedAtt.localId);
   p.attachments = (p.attachments || []).filter(a => a.id !== attId);
   stamp(p); renderSheet(); render(true); scheduleSave();
 }
-function purDetailAddFiles(purchaseId, input) {
+async function purDetailAddFiles(purchaseId, input) {
   const p = (db.purchases || []).find(x => x.id === purchaseId); if (!p) return;
   const files = purAcceptFiles(input.files); input.value = "";
   if (!files.length) return;
   p.attachments = p.attachments || [];
+  let attNotStored = false;
   for (const file of files) {
     const localId = uid();
-    pendingAttachmentFiles[localId] = file;
+    if (!(await persistPendingAttachment(localId, file))) attNotStored = true;
     p.attachments.push({ id: uid(), localId, name: file.name, mimeType: file.type || "", size: file.size, pending: true });
   }
   stamp(p); renderSheet(); render(true); scheduleSave();
-  if (tokenValid() && navigator.onLine) uploadPendingAttachments();
-  else { showReconnect(true); toast("Anexo pendente — sobe quando a conexão voltar."); }
+  if (tokenValid() && navigator.onLine) { if (attNotStored) toast("Não consegui guardar o anexo neste aparelho — enviando agora; não feche até terminar."); uploadPendingAttachments(); }
+  else { showReconnect(true); toast(attNotStored ? "Não consegui guardar o anexo neste aparelho — não feche o aplicativo até ele subir." : "Anexo guardado neste aparelho — sobe quando a conexão voltar."); }
 }
 
 /* ---------- Anexos no Drive: subpasta "Histórico de compras" ---------- */
@@ -1689,33 +1888,55 @@ function purUploadStatus(msg) {
 }
 async function uploadPendingAttachments() {
   if (uploadingAttachments || !db) return;
-  const jobs = [];
-  for (const p of db.purchases || []) for (const a of p.attachments || []) {
-    if (a.pending && pendingAttachmentFiles[a.localId]) jobs.push({ p, a });
-  }
-  if (!jobs.length) return;
-  if (!tokenValid() || !navigator.onLine) { showReconnect(true); return; }
   uploadingAttachments = true;
   try {
-    const parentId = await ensurePurchasesFolder();
-    for (const { p, a } of jobs) {
-      const file = pendingAttachmentFiles[a.localId];
-      purUploadStatus("Enviando “" + a.name + "”… 0%");
-      const sent = await driveUploadFile(file, parentId, pct => purUploadStatus("Enviando “" + a.name + "”… " + pct + "%"));
-      a.driveId = sent.id; a.name = sent.name || a.name;
-      a.mimeType = sent.mimeType || a.mimeType; a.size = +(sent.size || a.size || 0);
-      a.webViewLink = sent.webViewLink || ("https://drive.google.com/file/d/" + sent.id + "/view");
-      a.pending = false;
-      delete pendingAttachmentFiles[a.localId]; delete a.localId;
-      stamp(p);
+    /* Recupera do aparelho os arquivos pendentes (ex.: o aplicativo foi
+       fechado antes de subir) e limpa cópias que nenhum registro usa mais. */
+    const referenced = new Set();
+    for (const p of db.purchases || []) for (const a of p.attachments || []) if (a.localId) referenced.add(a.localId);
+    for (const p of db.purchases || []) for (const a of p.attachments || []) {
+      if (a.pending && a.localId && !pendingAttachmentFiles[a.localId]) {
+        try { const f = await attStoreGet(a.localId); if (f) pendingAttachmentFiles[a.localId] = f; } catch (e) {}
+      }
     }
-    purUploadStatus("");
-    toast("Anexo(s) guardado(s) no Drive ✓");
-    scheduleSave(); render(true); if (sheetStack.length) renderSheet();
-  } catch (e) {
-    purUploadStatus("Não consegui enviar o anexo agora: " + e.message + " Ele continua pendente nesta compra.");
-    toast("Anexo pendente: " + e.message);
-    if (sheetStack.length) renderSheet();
+    try { for (const k of await attStoreKeys()) if (!referenced.has(k)) await attStoreDelete(k); } catch (e) {}
+    const jobs = [], missing = [];
+    for (const p of db.purchases || []) for (const a of p.attachments || []) {
+      if (!a.pending) continue;
+      if (a.localId && pendingAttachmentFiles[a.localId]) jobs.push({ p, a });
+      else missing.push(a);
+    }
+    if (missing.length) toast("Anexo pendente ainda não subiu: " + missing.map(a => a.name).join(", ") + ". Se foi você que anexou neste aparelho, abra a compra e selecione o arquivo de novo.");
+    if (!jobs.length) return;
+    if (!tokenValid() || !navigator.onLine) { showReconnect(true); return; }
+    let sentAny = false, failed = 0;
+    try {
+      const parentId = await ensurePurchasesFolder();
+      for (const { p, a } of jobs) {
+        try {
+          const file = pendingAttachmentFiles[a.localId];
+          purUploadStatus("Enviando “" + a.name + "”… 0%");
+          const sent = await driveUploadFile(file, parentId, pct => purUploadStatus("Enviando “" + a.name + "”… " + pct + "%"));
+          a.driveId = sent.id; a.name = sent.name || a.name;
+          a.mimeType = sent.mimeType || a.mimeType; a.size = +(sent.size || a.size || 0);
+          a.webViewLink = sent.webViewLink || ("https://drive.google.com/file/d/" + sent.id + "/view");
+          a.pending = false;
+          delete pendingAttachmentFiles[a.localId]; delete a.localId;
+          stamp(p); sentAny = true;
+          /* A cópia guardada no aparelho só sai na próxima passada, quando o
+             registro já estiver sem o localId: fechar no meio não perde nada. */
+        } catch (e) {
+          failed++;
+          purUploadStatus("Não consegui enviar “" + a.name + "” agora: " + e.message + " Ele continua guardado neste aparelho.");
+        }
+      }
+    } catch (e) {
+      failed = jobs.length;
+      purUploadStatus("Não consegui enviar o anexo agora: " + e.message + " Ele continua guardado neste aparelho.");
+    }
+    if (sentAny) { toast("Anexo(s) guardado(s) no Drive ✓"); scheduleSave(); render(true); if (sheetStack.length) renderSheet(); }
+    if (failed) { toast("Anexo pendente continua guardado neste aparelho e sobe quando der."); if (sheetStack.length) renderSheet(); }
+    else if (sentAny) purUploadStatus("");
   } finally { uploadingAttachments = false; }
 }
 
@@ -2058,9 +2279,9 @@ document.querySelectorAll("#bottom-nav button").forEach(b => b.onclick = () => {
     const c = JSON.parse(localStorage.getItem("joart-cache") || "null");
     // Cache de funcionário só vale se for da pasta do dono; cópia separada antiga é descartada
     if (c && c.user && (c.user.email || "").toLowerCase() !== OWNER_EMAIL && (c.folderOwnerEmail || "").toLowerCase() !== OWNER_EMAIL) {
-      localStorage.removeItem("joart-cache"); setPending(false); dirtyLocal = false;
+      localStorage.removeItem("joart-cache"); setPending(false); dirtyLocal = false; baseDb = null;
     } else if (c && c.db && c.user) {
-      db = c.db; folderId = c.folderId; fileId = c.fileId; folderLink = c.folderLink || ""; folderOwnerEmail = c.folderOwnerEmail || ""; loadedModified = c.loadedModified;
+      db = c.db; baseDb = c.baseDb || null; folderId = c.folderId; fileId = c.fileId; folderLink = c.folderLink || ""; folderOwnerEmail = c.folderOwnerEmail || ""; loadedModified = c.loadedModified;
       user = c.user; normalize(); showApp(); render(); startSyncPolling();
       if (!navigator.onLine) { showReconnect(true); savebar("Sem internet — mostrando os dados salvos neste aparelho.", "err"); }
       else if (tokenValid()) savebar("Sincronizando com o Drive…"); else showReconnect(true);
