@@ -84,6 +84,19 @@ h2.sec{font-size:18px;margin:22px 0 4px}
 .pur-item-grid{display:grid;grid-template-columns:64px 1fr 1fr 1fr;gap:8px}
 .cp-alert{background:#fdecea;color:var(--red);border-radius:12px;padding:11px 12px;margin-top:12px;font-size:14px}
 .cp-sheet{margin:14px 0}.cp-sheet-title{font-weight:750;margin:0 0 6px;color:var(--dark)}
+.use-bar{height:8px;border-radius:99px;background:#e7f2e7;overflow:hidden;margin:8px 0 2px}
+.use-bar i{display:block;height:100%;background:var(--green2);border-radius:99px}
+.use-warn{background:#fdecea;color:var(--red);border-radius:12px;padding:10px 12px;margin-top:10px;font-size:14px;font-weight:650}
+.use-ok{background:#e7f2e7;color:var(--dark);border-radius:12px;padding:10px 12px;margin-top:10px;font-size:14px;font-weight:650}
+.use-nums{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
+.use-nums span{background:#f4faf4;border:1px solid var(--line);border-radius:99px;padding:3px 10px;font-size:12.5px;font-weight:700;color:var(--dark)}
+.use-baixa{display:flex;gap:8px;align-items:center;margin-top:10px}
+.use-baixa input{width:92px;flex:none;text-align:center;font-weight:800}
+.use-baixa .btn{width:auto;flex:1;padding:11px 8px}
+.use-pick{display:flex;gap:8px;align-items:center;padding:9px 0;border-bottom:1px solid var(--line)}
+.use-pick:last-child{border-bottom:0}
+.tool-card .tool-badge{background:#fdecea;color:var(--red);font-weight:800;border-radius:99px;padding:2px 10px;font-size:12px}
+.tool-card .tool-badge.ok{background:#e7f2e7;color:var(--dark)}
 @media print{body>*{display:none!important}#print-area{display:block!important}}
 #print-area{display:none}
 </style>
@@ -379,7 +392,8 @@ async function loadData(guardRemote) {
 }
 function normalize() {
   db.settings = db.settings || {}; db.categories = db.categories || []; db.locations = db.locations || [];
-  db.clients = db.clients || []; db.services = db.services || []; db.stock = db.stock || []; db.cutPlans = db.cutPlans || []; normalizePurchases(db);
+  db.clients = db.clients || []; db.services = db.services || []; db.stock = db.stock || []; db.cutPlans = db.cutPlans || [];
+  db.usagePlans = db.usagePlans || []; db.stockUses = db.stockUses || []; normalizePurchases(db);
 }
 function isEditingNow() {
   if (document.querySelector("[data-editing]")) return true;
@@ -483,7 +497,7 @@ function mergeDb(base, local, remote) {
   out.version = Math.max((local && local.version) || 1, (remote && remote.version) || 1);
   out.settings = mergeSettings(base && base.settings, local && local.settings, remote && remote.settings, stats);
   for (const key of ["categories", "locations"]) out[key] = mergeStringList(base && base[key], local && local[key], remote && remote[key]);
-  for (const key of ["clients", "services", "stock", "cutPlans", "purchases"]) {
+  for (const key of ["clients", "services", "stock", "cutPlans", "purchases", "usagePlans", "stockUses"]) {
     out[key] = mergeCollection(base && base[key], local && local[key], remote && remote[key], stats);
   }
   return { merged: out, conflicts: stats.conflicts };
@@ -620,14 +634,38 @@ function paymentBadge(s) {
   return `<span class="badge pay-part">Falta ${money(saldo)}</span>`;
 }
 const clientName = id => { const c = db.clients.find(x => x.id === id); return c ? c.name : ""; };
-const lowStock = () => db.stock.filter(i => i.minQuantity > 0 && i.quantity <= i.minQuantity);
+/*USO-LOGIC-START*/
+/* Uso de estoque com planejamento (2026-12-23): cada baixa é um registro
+   próprio em db.stockUses e a quantidade mostrada do item é derivada
+   (quantity guardada − baixas ativas). Assim, baixa feita em dois aparelhos
+   ao mesmo tempo soma as duas na mesclagem, re-sincronizar não duplica
+   (cada baixa tem id próprio) e desfazer devolve ao estoque. */
+const round3 = n => Math.round((+n || 0) * 1000) / 1000;
+const activeUses = (dbObj, stockId) => (dbObj.stockUses || []).filter(u => u && !u.undone && (!stockId || u.stockId === stockId));
+const usedTotalOf = (dbObj, stockId) => round3(activeUses(dbObj, stockId).reduce((a, u) => a + (+u.qty || 0), 0));
+const qtyOfDb = (dbObj, item) => item ? round3((+item.quantity || 0) - usedTotalOf(dbObj, item.id)) : 0;
+const usedOfPlanItem = (dbObj, planItemId) => round3(activeUses(dbObj).filter(u => u.planItemId === planItemId).reduce((a, u) => a + (+u.qty || 0), 0));
+function planItemState(dbObj, plan, pi) {
+  const item = (dbObj.stock || []).find(x => x.id === pi.stockId) || null;
+  const planned = round3(pi.planned), used = usedOfPlanItem(dbObj, pi.id);
+  const remaining = round3(planned - used);
+  const stock = item ? qtyOfDb(dbObj, item) : 0;
+  const shortage = plan && plan.status === "concluido" ? 0 : round3(Math.max(0, remaining - stock));
+  return { item, planned, used, remaining, stock, shortage, done: remaining <= 0 };
+}
+function planShortages(dbObj, plan) {
+  return (plan.items || []).map(pi => ({ pi, ...planItemState(dbObj, plan, pi) })).filter(x => x.shortage > 0);
+}
+/*USO-LOGIC-END*/
+const qtyOf = item => qtyOfDb(db, item);
+const lowStock = () => db.stock.filter(i => i.minQuantity > 0 && qtyOf(i) <= i.minQuantity);
 
 function render(keepScroll) {
   if (!db) return;
   const y = keepScroll ? window.scrollY : 0;
   $("#hdr-logo").src = db.settings.logo || "";
-  document.querySelectorAll("#bottom-nav button").forEach(b => b.classList.toggle("on", b.dataset.tab === tab || (tab === "compras" && b.dataset.tab === "estoque")));
-  ({ inicio: vInicio, servicos: vServicos, clientes: vClientes, estoque: vEstoque, ajustes: vAjustes, corte: vCorte, compras: vCompras })[tab]();
+  document.querySelectorAll("#bottom-nav button").forEach(b => b.classList.toggle("on", b.dataset.tab === tab || (tab === "compras" && b.dataset.tab === "estoque") || ((tab === "corte" || tab === "uso") && b.dataset.tab === "inicio")));
+  ({ inicio: vInicio, servicos: vServicos, clientes: vClientes, estoque: vEstoque, ajustes: vAjustes, corte: vCorte, compras: vCompras, uso: vUso })[tab]();
   window.scrollTo(0, y);
 }
 function vInicio() {
@@ -638,8 +676,14 @@ function vInicio() {
   const open = db.services.filter(s => s.status !== "orcamento").reduce((a, s) => a + Math.max(0, s.totalCents - s.receivedCents), 0);
   const low = lowStock();
   const last = [...db.services].sort((a, b) => (b.date || "").localeCompare(a.date || "")).slice(0, 5);
+  const openPlans = (db.usagePlans || []).filter(pl => pl.status !== "concluido");
+  const planFaltas = openPlans.reduce((a, pl) => a + planShortages(db, pl).length, 0);
   $("#view").innerHTML = `
-    <div class="grid2">
+    <div class="tools-grid" style="margin-top:2px">
+      <button class="tool-card" onclick="openCorte()">${sawBladeSVG(58)}<b>Plano de Corte</b><span>Encaixe das peças nas chapas de MDF</span></button>
+      <button class="tool-card" onclick="openUso()"><span style="font-size:44px;line-height:1.25">📋</span><b>Uso de Estoque</b><span>Planejar o material e dar baixa no uso</span>${openPlans.length ? `<span class="tool-badge ${planFaltas ? "" : "ok"}">${openPlans.length} planejamento(s) aberto(s)${planFaltas ? " · ⚠️ falta material" : ""}</span>` : ""}</button>
+    </div>
+    <div class="grid2" style="margin-top:12px">
       <div class="stat"><span>Vendido no mês</span><b>${money(sold)}</b></div>
       <div class="stat"><span>Recebido no mês</span><b>${money(received)}</b></div>
       <div class="stat"><span>A receber (total)</span><b>${money(open)}</b></div>
@@ -651,19 +695,16 @@ function vInicio() {
     </div>
     ${low.length ? `<h2 class="sec">⚠️ Precisa comprar</h2><div class="card">${low.map(i => `<div class="item tapcard" title="Toque para editar" onclick="editStock('${i.id}')"><div class="grow"><div class="title">${esc(i.name)} <span class="pencil">✎</span></div><div class="meta">${i.location ? "📍 " + esc(i.location) : ""}</div></div><div class="qtybox"><div class="qtybig low">${esc(fmtQty(i))}</div><div class="qtyunit">${esc(i.unit)}</div></div></div>`).join("")}</div>` : ""}
     <h2 class="sec">Últimos serviços</h2>
-    <div class="card">${last.length ? last.map(serviceRow).join("") : '<p class="meta">Nenhum serviço registrado ainda.</p>'}</div>
-    <h2 class="sec">Ferramentas</h2>
-    <div class="tools-grid">
-      <button class="tool-card" onclick="openCorte()">${sawBladeSVG(58)}<b>Plano de Corte</b><span>Encaixe das peças nas chapas de MDF</span></button>
-    </div>`;
+    <div class="card">${last.length ? last.map(serviceRow).join("") : '<p class="meta">Nenhum serviço registrado ainda.</p>'}</div>`;
 }
-const fmtQty = i => String(i.quantity).replace(".", ",");
+const fmtQtyNum = n => String(round3(n)).replace(".", ",");
+const fmtQty = i => fmtQtyNum(qtyOf(i));
 const hasCost = i => (i.costCents || 0) > 0;
 const costInner = i => hasCost(i)
-  ? `Custo: ${money(i.costCents)}/${esc(i.unit)}${i.quantity > 0 ? " · total " + money(Math.round(i.costCents * i.quantity)) : ""} <span class="pencil">✎</span>`
+  ? `Custo: ${money(i.costCents)}/${esc(i.unit)}${qtyOf(i) > 0 ? " · total " + money(Math.round(i.costCents * qtyOf(i))) : ""} <span class="pencil">✎</span>`
   : `Custo: — <span class="pencil">✎ tocar para preencher</span>`;
 const costLine = i => `<div class="meta costline" id="cost-${i.id}" title="Toque para editar o custo" onclick="event.stopPropagation();editCost('${i.id}')">${costInner(i)}</div>`;
-function stockTotalCents() { return Math.round(db.stock.filter(hasCost).reduce((a, i) => a + i.costCents * (i.quantity || 0), 0)); }
+function stockTotalCents() { return Math.round(db.stock.filter(hasCost).reduce((a, i) => a + i.costCents * Math.max(0, qtyOf(i)), 0)); }
 function paintStockTotal() {
   const el = document.getElementById("stock-total"); if (!el) return;
   const withCost = db.stock.filter(hasCost).length;
@@ -753,7 +794,7 @@ function vEstoque() {
     <button class="btn sec" style="margin-top:10px" onclick="openCompras()">🧾 Histórico de compras${(db.purchases || []).length ? " (" + db.purchases.length + ")" : ""}</button>
     <div class="meta" id="stock-total" style="margin:12px 2px 0;font-size:14px"></div>
     <div class="card">${list.length ? list.map(i => {
-      const falta = i.minQuantity > 0 && i.quantity <= i.minQuantity;
+      const falta = i.minQuantity > 0 && qtyOf(i) <= i.minQuantity;
       return `<div class="item tapcard" id="stock-${i.id}" title="Toque para editar" onclick="editStock('${i.id}')"><div class="grow">
         <div class="title">${esc(i.name)} <span class="pencil">✎</span> <span class="badge red falta-badge" ${falta ? "" : 'style="display:none"'}>comprar</span></div>
         <div class="meta">${i.category ? esc(i.category) : ""}${i.location ? " · 📍 " + esc(i.location) : ""}</div>
@@ -761,7 +802,7 @@ function vEstoque() {
         ${costLine(i)}
       </div>
       <div class="qtybox">
-        <div class="qtybig ${falta ? "low" : ""}" id="qty-${i.id}" title="Toque para digitar a quantidade" onclick="event.stopPropagation();editQty('${i.id}')">${esc(fmtQty(i))}</div>
+        <div class="qtybig ${falta || qtyOf(i) < 0 ? "low" : ""}" id="qty-${i.id}" title="Toque para digitar a quantidade" onclick="event.stopPropagation();editQty('${i.id}')">${esc(fmtQty(i))}</div>
         <div class="qtyunit">${esc(i.unit)}</div>
         <div class="qtyrow">
           <button class="qtybtn" onclick="event.stopPropagation();adjustStock('${i.id}',-1)">−</button>
@@ -774,8 +815,8 @@ function vEstoque() {
 function vEstoqueKeep(el) { const pos = el.selectionStart; vEstoque(); const n = $("#view input"); n.focus(); n.setSelectionRange(pos, pos); }
 function paintQty(i) {
   const el = document.getElementById("qty-" + i.id); if (!el) return;
-  const falta = i.minQuantity > 0 && i.quantity <= i.minQuantity;
-  el.textContent = fmtQty(i); el.classList.toggle("low", !!falta);
+  const falta = i.minQuantity > 0 && qtyOf(i) <= i.minQuantity;
+  el.textContent = fmtQty(i); el.classList.toggle("low", !!falta || qtyOf(i) < 0);
   const row = document.getElementById("stock-" + i.id);
   const badge = row && row.querySelector(".falta-badge");
   if (badge) badge.style.display = falta ? "" : "none";
@@ -783,7 +824,8 @@ function paintQty(i) {
 }
 function adjustStock(id, d) {
   const i = db.stock.find(x => x.id === id); if (!i) return;
-  i.quantity = Math.max(0, Math.round((i.quantity + d) * 100) / 100);
+  if (qtyOf(i) + d < 0) return toast("Já está em zero — não dá pra tirar mais");
+  i.quantity = round3((+i.quantity || 0) + d);
   stamp(i); paintQty(i); scheduleSave();
 }
 function editQty(id) {
@@ -798,8 +840,10 @@ function editQty(id) {
   const finish = save => {
     if (done) return; done = true;
     if (save) {
-      const v = parseQty(input.value);
-      i.quantity = Math.max(0, Math.round(v * 100) / 100);
+      const v = Math.max(0, parseQty(input.value));
+      /* O número digitado é o que tem de verdade: guarda somando as baixas
+         já registradas, pra quantidade mostrada bater com o digitado. */
+      i.quantity = round3(v + usedTotalOf(db, i.id));
       stamp(i); scheduleSave();
     }
     delete el.dataset.editing; paintQty(i);
@@ -889,6 +933,11 @@ function openSheet(html, refresh) {
   try { history.pushState({ joartSheet: sheetStack.length }, ""); } catch (e) {}
   renderSheet();
 }
+function refreshSheet() {
+  const sh = document.querySelector(".sheet"), y = sh ? sh.scrollTop : 0;
+  renderSheet();
+  const n = document.querySelector(".sheet"); if (n) n.scrollTop = y;
+}
 function closeSheet() {
   if (!sheetStack.length) return;
   sheetStack.pop(); renderSheet();
@@ -960,7 +1009,7 @@ function editStock(id) {
     <label>Nome do item</label><input id="i-name" value="${esc(i.name)}" placeholder="Ex.: MDF 15mm Branco">
     <div class="grid2"><div><label>Categoria</label><select id="i-cat">${opts(db.categories, i.category)}</select></div>
     <div><label>Localização</label><select id="i-loc"><option value="">— sem local —</option>${opts(db.locations, i.location)}</select></div></div>
-    <div class="grid2"><div><label>Quantidade</label><input id="i-qty" inputmode="decimal" value="${String(i.quantity).replace(".", ",")}"></div>
+    <div class="grid2"><div><label>Quantidade</label><input id="i-qty" inputmode="decimal" value="${String(id ? qtyOf(i) : i.quantity).replace(".", ",")}"></div>
     <div><label>Unidade</label><select id="i-unit">${opts(["chapa", "caixa", "rolo", "un", "tubo", "lata", "metro", "pacote"], i.unit)}</select></div></div>
     <div class="grid2"><div><label>Quantidade mínima (alerta “precisa comprar”)</label><input id="i-min" inputmode="decimal" value="${String(i.minQuantity).replace(".", ",")}"></div>
     <div><label>Preço de custo (R$ por ${esc(i.unit || "un")})</label><input id="i-cost" inputmode="decimal" placeholder="0,00" value="${hasCost(i) ? (i.costCents / 100).toFixed(2).replace(".", ",") : ""}"></div></div>
@@ -972,12 +1021,275 @@ function editStock(id) {
 const parseQty = v => { const n = parseFloat(String(v).replace(",", ".")); return isNaN(n) ? 0 : n; };
 function saveStock(id) {
   const name = $("#i-name").value.trim(); if (!name) return toast("Informe o nome do item");
-  const data = { name, category: $("#i-cat").value, location: $("#i-loc").value, quantity: parseQty($("#i-qty").value), unit: $("#i-unit").value, minQuantity: parseQty($("#i-min").value), costCents: parseMoney($("#i-cost").value), note: $("#i-note").value.trim() };
+  const data = { name, category: $("#i-cat").value, location: $("#i-loc").value, quantity: round3(Math.max(0, parseQty($("#i-qty").value)) + (id ? usedTotalOf(db, id) : 0)), unit: $("#i-unit").value, minQuantity: parseQty($("#i-min").value), costCents: parseMoney($("#i-cost").value), note: $("#i-note").value.trim() };
   if (id) Object.assign(db.stock.find(x => x.id === id), stamp(data)); else db.stock.push(stamp({ id: uid(), ...data }));
   closeSheet(); changed(); toast("Item salvo");
 }
-function deleteStock(id) { if (confirm("Excluir este item do estoque?")) { db.stock = db.stock.filter(x => x.id !== id); closeSheet(); changed(); } }
+function deleteStock(id) { const emUso = (db.usagePlans || []).some(pl => pl.status !== "concluido" && (pl.items || []).some(pi => pi.stockId === id)); if (confirm(emUso ? "Este item está num planejamento de uso aberto. Excluir mesmo assim? O planejamento vai mostrar o item como excluído." : "Excluir este item do estoque?")) { db.stock = db.stock.filter(x => x.id !== id); closeSheet(); changed(); } }
 
+
+/* ---------- Ferramentas: Uso de Estoque com planejamento ---------- */
+let usoDraft = null;
+function openUso() {
+  if (tab !== "uso") {
+    if (tab === "inicio" && !tabPushed) { try { history.pushState({ joartTab: "uso" }, ""); tabPushed = true; } catch (e) {} }
+    tab = "uso";
+  }
+  render();
+}
+const usoPlanTitle = pl => (pl.title || "").trim() || "Planejamento sem título";
+function usoPlanMeta(pl) {
+  const parts = [];
+  const cn = clientName(pl.clientId); if (cn) parts.push(cn);
+  const svc = db.services.find(x => x.id === pl.serviceId);
+  if (svc) parts.push(svc.description);
+  return parts.join(" · ");
+}
+function usoPlanProgress(pl) {
+  const states = (pl.items || []).map(pi => ({ pi, ...planItemState(db, pl, pi) }));
+  const done = states.filter(x => x.done).length;
+  return { states, done, total: states.length, faltas: states.filter(x => x.shortage > 0) };
+}
+function vUso() {
+  const plans = [...(db.usagePlans || [])].sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
+  const open = plans.filter(pl => pl.status !== "concluido");
+  const done = plans.filter(pl => pl.status === "concluido");
+  const row = pl => {
+    const pr = usoPlanProgress(pl);
+    const meta = usoPlanMeta(pl);
+    return `<div class="item tapcard" title="Toque para abrir" onclick="openUsoPlan('${pl.id}')"><div class="grow">
+      <div class="title">${esc(usoPlanTitle(pl))} ${pl.status === "concluido" ? '<span class="badge">concluído</span>' : pr.done === pr.total && pr.total ? '<span class="badge blue">tudo usado</span>' : '<span class="badge warn">aberto</span>'}${pr.faltas.length ? ' <span class="badge red">⚠️ falta material</span>' : ""}</div>
+      ${meta ? `<div class="meta"><span class="clientname">${esc(meta)}</span></div>` : ""}
+      <div class="meta">${pr.done} de ${pr.total} item(ns) já usado(s) por completo${pl.updatedBy ? " · por " + esc(pl.updatedBy) : ""}</div>
+    </div><span style="font-size:20px;color:var(--muted)">›</span></div>`;
+  };
+  $("#view").innerHTML = `
+    <div class="row" style="align-items:center"><button class="btn sec small noflex" onclick="tab='inicio';render()">← Início</button>
+      <div class="grow" style="display:flex;align-items:center;gap:10px"><span style="font-size:34px;line-height:1">📋</span><div><div class="title" style="font-size:19px">Uso de Estoque</div><div class="meta">Planeje o material do serviço e dê baixa conforme for usando — o estoque desconta na hora.</div></div></div></div>
+    <button class="btn" style="margin-top:14px" onclick="editUsoPlan()">+ Novo planejamento</button>
+    <h2 class="sec">Planejamentos abertos</h2>
+    <div class="card">${open.length ? open.map(row).join("") : '<p class="meta">Nenhum planejamento aberto. Toque em “+ Novo planejamento”, escolha os itens (ex.: 5 chapas de MDF, parafusos, corrediças) e depois vá dando baixa conforme usar.</p>'}</div>
+    ${done.length ? `<h2 class="sec">Concluídos</h2><div class="card">${done.map(row).join("")}</div>` : ""}`;
+}
+function openUsoPlan(id) {
+  if (!(db.usagePlans || []).some(pl => pl.id === id)) return toast("Planejamento não encontrado");
+  openSheet("", () => usoPlanHTML(id));
+}
+function usoPlanHTML(id) {
+  const pl = (db.usagePlans || []).find(x => x.id === id);
+  if (!pl) return `<h2>Planejamento excluído</h2><button class="btn sec" style="margin-top:12px" onclick="closeSheet()">Fechar</button>`;
+  const meta = usoPlanMeta(pl);
+  const pr = usoPlanProgress(pl);
+  const hist = (db.stockUses || []).filter(u => u.planId === pl.id)
+    .sort((a, b) => (b.at || "").localeCompare(a.at || ""));
+  const fmtWhen = iso => { if (!iso) return ""; const d = new Date(iso); return isNaN(d) ? "" : d.toLocaleDateString("pt-BR") + " " + d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }); };
+  return `<div class="row" style="align-items:flex-start"><div class="grow">
+      <h2>${esc(usoPlanTitle(pl))}</h2>
+      ${meta ? `<p class="meta"><span class="clientname">${esc(meta)}</span></p>` : ""}
+      <div class="tags">${pl.status === "concluido" ? '<span class="badge">concluído</span>' : '<span class="badge warn">aberto</span>'}<span class="meta">${pr.done} de ${pr.total} item(ns) completo(s)</span></div>
+    </div>
+    <button class="btn sec small noflex" onclick="editUsoPlan('${pl.id}')">✎ Editar</button></div>
+    ${pr.faltas.length ? `<div class="use-warn">⚠️ <b>Falta material pra esse planejamento:</b><br>${pr.faltas.map(x => `• ${esc(x.pi.name)} — precisa de ${fmtQtyNum(Math.max(0, x.remaining))} ${esc(x.pi.unit)}, só tem ${fmtQtyNum(Math.max(0, x.stock))} (comprar ${fmtQtyNum(x.shortage)} ${esc(x.pi.unit)})`).join("<br>")}
+      <div style="margin-top:8px"><button class="btn sec small" onclick="copyUsoFaltas('${pl.id}')">📋 Copiar o que falta</button></div></div>` : ""}
+    ${(pl.items || []).map(pi => {
+      const st = planItemState(db, pl, pi);
+      const pct = st.planned > 0 ? Math.min(100, Math.max(0, st.used / st.planned * 100)) : 100;
+      const sugestao = st.remaining > 0 ? Math.min(st.remaining, Math.max(0, st.stock)) || st.remaining : 0;
+      return `<div class="card" style="margin:12px 0;padding:14px">
+        <div class="title">${esc(pi.name)} ${st.done ? '<span class="badge">✓ usado</span>' : ""}${st.shortage > 0 ? ' <span class="badge red">⚠️ falta</span>' : ""}</div>
+        <div class="meta">${st.item ? (st.item.category ? esc(st.item.category) : "") + (st.item.location ? " · 📍 " + esc(st.item.location) : "") : "⚠️ item excluído do estoque"}</div>
+        <div class="use-bar"><i style="width:${pct}%"></i></div>
+        <div class="use-nums"><span>Planejado: ${fmtQtyNum(st.planned)} ${esc(pi.unit)}</span><span>Já usado: ${fmtQtyNum(st.used)}</span><span>Falta usar: ${fmtQtyNum(Math.max(0, st.remaining))}</span><span>No estoque: ${st.item ? fmtQtyNum(st.stock) + " " + esc(pi.unit) : "—"}</span></div>
+        ${st.shortage > 0 ? `<div class="use-warn">⚠️ Precisa de ${fmtQtyNum(Math.max(0, st.remaining))} ${esc(pi.unit)}, só tem ${fmtQtyNum(Math.max(0, st.stock))} no estoque — falta comprar ${fmtQtyNum(st.shortage)} ${esc(pi.unit)}.</div>` : ""}
+        ${st.remaining < 0 ? `<div class="use-warn">Usou ${fmtQtyNum(-st.remaining)} ${esc(pi.unit)} a mais do que o planejado.</div>` : ""}
+        ${pl.status !== "concluido" && st.item ? `<div class="use-baixa">
+          <input id="baixa-${pi.id}" inputmode="decimal" value="${fmtQtyNum(sugestao)}" aria-label="Quantidade usada de ${esc(pi.name)}">
+          <button class="btn" onclick="usoBaixa('${pl.id}','${pi.id}')">✓ Usou — dar baixa</button>
+          ${st.remaining > 0 ? `<button class="btn sec" style="flex:none" onclick="usoBaixaTudo('${pl.id}','${pi.id}')">Usou tudo (${fmtQtyNum(st.remaining)})</button>` : ""}
+        </div>` : ""}
+      </div>`;
+    }).join("")}
+    ${hist.length ? `<h2 class="sec">Baixas registradas</h2><div class="card">${hist.map(u => `
+      <div class="item"><div class="grow">
+        <div class="title" ${u.undone ? 'style="text-decoration:line-through;color:var(--muted)"' : ""}>−${fmtQtyNum(u.qty)} ${esc(u.unit || "")} · ${esc(u.name || "")}</div>
+        <div class="meta">${fmtWhen(u.at)}${u.by ? " · por " + esc(u.by) : ""}${u.undone ? " · desfeita" + (u.undoneBy ? " por " + esc(u.undoneBy) : "") : ""}</div>
+      </div>${u.undone ? "" : `<button class="btn sec small noflex" onclick="usoDesfazer('${u.id}')">↩ Desfazer</button>`}</div>`).join("")}</div>` : ""}
+    <div class="row" style="margin-top:14px">
+      ${pl.status === "concluido"
+        ? `<button class="btn sec" onclick="usoStatus('${pl.id}','aberto')">Reabrir planejamento</button>`
+        : `<button class="btn" onclick="usoStatus('${pl.id}','concluido')">✓ Concluir planejamento</button>`}
+      <button class="btn danger" onclick="deleteUsoPlan('${pl.id}')">Excluir</button>
+    </div>
+    <button class="btn sec" style="margin-top:8px" onclick="closeSheet()">Fechar</button>`;
+}
+async function copyUsoFaltas(id) {
+  const pl = (db.usagePlans || []).find(x => x.id === id); if (!pl) return;
+  const faltas = planShortages(db, pl);
+  const text = "Falta comprar — " + usoPlanTitle(pl) + "\n" + faltas.map(x => `• ${x.pi.name}: comprar ${fmtQtyNum(x.shortage)} ${x.pi.unit} (precisa de ${fmtQtyNum(Math.max(0, x.remaining))}, só tem ${fmtQtyNum(Math.max(0, x.stock))})`).join("\n");
+  try { await navigator.clipboard.writeText(text); toast("Lista do que falta copiada 📋"); }
+  catch (e) { openSheet(`<h2>O que falta comprar</h2><textarea rows="8">${esc(text)}</textarea><button class="btn sec" style="margin-top:10px" onclick="closeSheet()">Fechar</button>`); }
+}
+function usoBaixa(planId, planItemId, qtyOverride) {
+  const pl = (db.usagePlans || []).find(x => x.id === planId);
+  const pi = pl && (pl.items || []).find(x => x.id === planItemId);
+  if (!pl || !pi) return toast("Planejamento não encontrado");
+  const item = db.stock.find(x => x.id === pi.stockId);
+  if (!item) return toast("Esse item foi excluído do estoque — não dá pra dar baixa");
+  const input = document.getElementById("baixa-" + pi.id);
+  const qty = round3(qtyOverride != null ? qtyOverride : parseQty(input ? input.value : 0));
+  if (!(qty > 0)) return toast("Informe quanto foi usado (maior que zero)");
+  const st = planItemState(db, pl, pi);
+  if (qty > st.stock && !confirm("⚠️ Só tem " + fmtQtyNum(Math.max(0, st.stock)) + " " + pi.unit + " de “" + pi.name + "” no estoque e a baixa é de " + fmtQtyNum(qty) + ". O estoque vai ficar negativo (" + fmtQtyNum(st.stock - qty) + "). Dar baixa mesmo assim?")) return;
+  if (qty > st.remaining && st.remaining >= 0 && !confirm("Isso passa do planejado: faltava usar " + fmtQtyNum(st.remaining) + " " + pi.unit + " e a baixa é de " + fmtQtyNum(qty) + ". Confirmar mesmo assim?")) return;
+  const rec = stamp({ id: uid(), planId: pl.id, planItemId: pi.id, stockId: pi.stockId, name: pi.name, unit: pi.unit, qty, at: new Date().toISOString(), by: user ? (user.displayName || user.email) : "", undone: false });
+  db.stockUses = db.stockUses || []; db.stockUses.push(rec);
+  stamp(pl);
+  scheduleSave(); render(true); refreshSheet();
+  toast("Baixa registrada ✓ −" + fmtQtyNum(qty) + " " + pi.unit + " de " + pi.name + " · estoque agora: " + fmtQty(item) + " " + pi.unit);
+}
+function usoBaixaTudo(planId, planItemId) {
+  const pl = (db.usagePlans || []).find(x => x.id === planId);
+  const pi = pl && (pl.items || []).find(x => x.id === planItemId);
+  if (!pl || !pi) return;
+  const st = planItemState(db, pl, pi);
+  if (st.remaining > 0) usoBaixa(planId, planItemId, st.remaining);
+}
+function usoDesfazer(useId) {
+  const u = (db.stockUses || []).find(x => x.id === useId);
+  if (!u || u.undone) return;
+  if (!confirm("Desfazer a baixa de " + fmtQtyNum(u.qty) + " " + (u.unit || "") + " de “" + (u.name || "") + "”? A quantidade volta pro estoque.")) return;
+  u.undone = true; u.undoneAt = new Date().toISOString();
+  u.undoneBy = user ? (user.displayName || user.email) : "";
+  stamp(u);
+  const pl = (db.usagePlans || []).find(x => x.id === u.planId); if (pl) stamp(pl);
+  scheduleSave(); render(true); refreshSheet();
+  const item = db.stock.find(x => x.id === u.stockId);
+  toast("Baixa desfeita ↩ " + fmtQtyNum(u.qty) + " " + (u.unit || "") + " voltou pro estoque" + (item ? " (agora: " + fmtQty(item) + " " + (u.unit || "") + ")" : ""));
+}
+function usoStatus(id, status) {
+  const pl = (db.usagePlans || []).find(x => x.id === id); if (!pl) return;
+  if (status === "concluido") {
+    const pr = usoPlanProgress(pl);
+    if (pr.done < pr.total && !confirm("Ainda falta usar material em " + (pr.total - pr.done) + " item(ns). Concluir mesmo assim? As baixas já feitas continuam descontadas do estoque.")) return;
+  }
+  pl.status = status; stamp(pl);
+  scheduleSave(); render(true); refreshSheet();
+  toast(status === "concluido" ? "Planejamento concluído ✓" : "Planejamento reaberto");
+}
+function deleteUsoPlan(id) {
+  const pl = (db.usagePlans || []).find(x => x.id === id); if (!pl) return;
+  const baixas = activeUses(db).filter(u => u.planId === id).length;
+  const msg = baixas
+    ? "Excluir o planejamento “" + usoPlanTitle(pl) + "”? As " + baixas + " baixa(s) já feitas CONTINUAM descontadas do estoque (o material já foi usado)."
+    : "Excluir o planejamento “" + usoPlanTitle(pl) + "”?";
+  if (!confirm(msg)) return;
+  db.usagePlans = db.usagePlans.filter(x => x.id !== id);
+  scheduleSave(); render(true); closeSheet();
+  toast("Planejamento excluído");
+}
+/* Formulário do planejamento (novo/editar) */
+function editUsoPlan(id) {
+  const pl = id ? (db.usagePlans || []).find(x => x.id === id) : null;
+  if (id && !pl) return toast("Planejamento não encontrado");
+  usoDraft = {
+    id: id || "", title: pl ? pl.title || "" : "", clientId: pl ? pl.clientId || "" : "",
+    serviceId: pl ? pl.serviceId || "" : "", status: pl ? pl.status || "aberto" : "aberto",
+    items: pl ? (pl.items || []).map(pi => ({ ...pi })) : [], search: ""
+  };
+  openSheet("", usoFormHTML);
+}
+function usoFormHTML() {
+  const d = usoDraft; if (!d) return "";
+  const q = d.search.trim().toLowerCase();
+  const results = db.stock
+    .filter(i => !q || i.name.toLowerCase().includes(q) || (i.category || "").toLowerCase().includes(q))
+    .sort((a, b) => (a.category || "").localeCompare(b.category || "") || a.name.localeCompare(b.name))
+    .slice(0, 30);
+  const services = [...db.services].sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+  const clients = [...db.clients].sort((a, b) => a.name.localeCompare(b.name));
+  return `<h2>${d.id ? "Editar" : "Novo"} planejamento de uso</h2>
+    <label>Serviço / título (opcional)</label>
+    <input id="uso-title" value="${esc(d.title)}" placeholder="Ex.: Cozinha completa, guarda-roupa…" oninput="usoDraft.title=this.value">
+    <div class="grid2">
+      <div><label>Cliente (opcional)</label><select onchange="usoDraft.clientId=this.value"><option value="">— sem cliente —</option>${clients.map(c => `<option value="${c.id}" ${c.id === d.clientId ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select></div>
+      <div><label>Serviço cadastrado (opcional)</label><select onchange="usoDraft.serviceId=this.value"><option value="">— sem vínculo —</option>${services.map(s => `<option value="${s.id}" ${s.id === d.serviceId ? "selected" : ""}>${esc((clientName(s.clientId) || s.clientName || "Cliente") + " — " + s.description)}</option>`).join("")}</select></div>
+    </div>
+    <h2 class="sec">Material planejado</h2>
+    ${d.items.length ? `<div class="card" style="margin:8px 0;padding:6px 14px">${d.items.map((pi, idx) => {
+      const item = db.stock.find(x => x.id === pi.stockId);
+      const used = usedOfPlanItem(db, pi.id);
+      const stock = item ? qtyOf(item) : 0;
+      const falta = round3(Math.max(0, round3(pi.planned - used) - stock));
+      return `<div class="use-pick"><div class="grow">
+          <div class="title">${esc(pi.name)}</div>
+          <div class="meta">No estoque: ${item ? fmtQtyNum(stock) + " " + esc(pi.unit) : "item excluído"}${used > 0 ? " · já usado: " + fmtQtyNum(used) : ""}${falta > 0 ? ' · <b style="color:var(--red)">⚠️ falta comprar ' + fmtQtyNum(falta) + " " + esc(pi.unit) + "</b>" : ""}</div>
+        </div>
+        <input style="width:78px;flex:none;text-align:center;font-weight:800" inputmode="decimal" value="${fmtQtyNum(pi.planned)}" aria-label="Quantidade planejada de ${esc(pi.name)}" onchange="usoDraftQty(${idx},this.value)">
+        <span class="meta" style="flex:none">${esc(pi.unit)}</span>
+        <button class="btn danger small noflex" onclick="usoDraftRemove(${idx})" aria-label="Tirar ${esc(pi.name)} do planejamento">✕</button></div>`;
+    }).join("")}</div>` : '<p class="meta">Nenhum item ainda — busque abaixo e toque em “+ Adicionar”.</p>'}
+    <label>Adicionar item do estoque</label>
+    <input id="uso-search" placeholder="🔎 Buscar item… (ex.: MDF, parafuso 40, corrediça 50, fita)" value="${esc(d.search)}" oninput="usoSearch(this)">
+    <div class="card" style="margin:8px 0;padding:6px 14px">${results.length ? results.map(i => {
+      const ja = d.items.some(pi => pi.stockId === i.id);
+      return `<div class="use-pick"><div class="grow">
+          <div class="title">${esc(i.name)}</div>
+          <div class="meta">${i.category ? esc(i.category) + " · " : ""}tem ${fmtQty(i)} ${esc(i.unit)}${i.location ? " · 📍 " + esc(i.location) : ""}</div>
+        </div>
+        <button class="btn ${ja ? "sec" : ""} small noflex" onclick="usoDraftAdd('${i.id}')">${ja ? "✓ já está" : "+ Adicionar"}</button></div>`;
+    }).join("") : '<p class="meta">Nenhum item encontrado com essa busca.</p>'}</div>
+    <button class="btn" style="margin-top:14px" onclick="saveUsoPlan()">Salvar planejamento</button>
+    <button class="btn sec" style="margin-top:8px" onclick="closeSheet()">Cancelar</button>`;
+}
+function usoSearch(el) {
+  usoDraft.search = el.value;
+  const pos = el.selectionStart;
+  refreshSheet();
+  const n = document.getElementById("uso-search");
+  if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch (e) {} }
+}
+function usoDraftAdd(stockId) {
+  const item = db.stock.find(x => x.id === stockId); if (!item || !usoDraft) return;
+  if (usoDraft.items.some(pi => pi.stockId === stockId)) return toast("“" + item.name + "” já está no planejamento — ajuste a quantidade ali em cima");
+  usoDraft.items.push({ id: uid(), stockId, name: item.name, unit: item.unit || "un", planned: 1 });
+  refreshSheet();
+  toast(item.name + " adicionado — informe quanto vai usar");
+}
+function usoDraftQty(idx, value) {
+  if (!usoDraft || !usoDraft.items[idx]) return;
+  usoDraft.items[idx].planned = round3(Math.max(0, parseQty(value)));
+  refreshSheet();
+}
+function usoDraftRemove(idx) {
+  if (!usoDraft || !usoDraft.items[idx]) return;
+  const pi = usoDraft.items[idx];
+  const used = usedOfPlanItem(db, pi.id);
+  if (used > 0) return toast("“" + pi.name + "” já tem baixa de " + fmtQtyNum(used) + " " + pi.unit + " — desfaça as baixas antes de tirar do planejamento");
+  usoDraft.items.splice(idx, 1);
+  refreshSheet();
+}
+function saveUsoPlan() {
+  const d = usoDraft; if (!d) return;
+  const items = d.items.filter(pi => pi.planned > 0);
+  if (!items.length) return toast("Adicione pelo menos um item com quantidade planejada maior que zero");
+  const menorQueUsado = items.filter(pi => pi.planned < usedOfPlanItem(db, pi.id));
+  if (menorQueUsado.length && !confirm("Tem item planejado menor do que já foi usado (" + menorQueUsado.map(pi => pi.name).join(", ") + "). Salvar mesmo assim?")) return;
+  let title = (d.title || "").trim();
+  if (!title) {
+    const svc = db.services.find(x => x.id === d.serviceId);
+    title = svc ? svc.description : (clientName(d.clientId) ? "Material — " + clientName(d.clientId) : "Planejamento " + fmtDate(todayISO()));
+  }
+  const data = { title, clientId: d.clientId || "", serviceId: d.serviceId || "", status: d.status || "aberto", items };
+  db.usagePlans = db.usagePlans || [];
+  let planId = d.id;
+  if (d.id && db.usagePlans.some(pl => pl.id === d.id)) Object.assign(db.usagePlans.find(pl => pl.id === d.id), stamp(data));
+  else { const rec = stamp({ id: uid(), ...data }); db.usagePlans.push(rec); planId = rec.id; }
+  usoDraft = null;
+  scheduleSave(); render(true); closeSheet();
+  toast("Planejamento salvo ✓");
+  if (tab === "uso" && !sheetStack.length) openUsoPlan(planId);
+  else refreshSheet();
+}
 
 /* ---------- Ferramentas: Plano de Corte ---------- */
 function sawBladeSVG(size) {
@@ -1025,7 +1337,7 @@ function cpRemovePiece(i) { cp.pieces.splice(i, 1); if (!cp.pieces.length) cp.pi
 function cpStock(itemId) {
   cp.stockItemId = itemId;
   const item = db.stock.find(x => x.id === itemId);
-  if (item) { cp.stockName = item.name; cp.sheetQty = Math.max(0, Math.floor(item.quantity || 0)); }
+  if (item) { cp.stockName = item.name; cp.sheetQty = Math.max(0, Math.floor(qtyOf(item))); }
   else cp.stockName = "";
   cp.resultStale = !!cp.result;
   render(true);
@@ -2073,7 +2385,7 @@ function purImportHTML() {
           ${stockSorted.map(s => `<option value="${s.id}" ${c.dest === s.id ? "selected" : ""}>${esc(s.name)} (tem ${esc(fmtQty(s))} ${esc(s.unit)})</option>`).join("")}
         </select>
         ${destItem && purNormUnit(it.unit) !== purNormUnit(destItem.unit) ? `<p class="meta">⚠️ <b>Unidade diferente:</b> a compra está em <b>${esc(purNormUnit(it.unit))}</b> e o estoque conta em <b>${esc(destItem.unit)}</b>. A quantidade comprada vai somar direto, sem converter — confira se é isso mesmo (ex.: caixa de parafuso × unidade).</p>` : ""}
-        ${destItem ? `<p class="meta">Vai somar ${esc(String(it.qty).replace(".", ","))} em <b>${esc(destItem.name)}</b>: ${esc(fmtQty(destItem))} → ${esc(String(Math.round(((destItem.quantity || 0) + it.qty) * 1000) / 1000).replace(".", ","))} ${esc(destItem.unit)}${it.unitCents ? " · custo vira " + money(it.unitCents) + "/" + esc(destItem.unit) : ""}</p>` : ""}
+        ${destItem ? `<p class="meta">Vai somar ${esc(String(it.qty).replace(".", ","))} em <b>${esc(destItem.name)}</b>: ${esc(fmtQty(destItem))} → ${esc(fmtQtyNum(qtyOf(destItem) + it.qty))} ${esc(destItem.unit)}${it.unitCents ? " · custo vira " + money(it.unitCents) + "/" + esc(destItem.unit) : ""}</p>` : ""}
         ${c.dest === "__new" ? `<div class="pur-item-grid" style="grid-template-columns:1fr 1fr 1fr">
           <div><label>Categoria</label><select onchange="purImportSet(${i},'category',this.value)"><option value="" ${c.category ? "" : "selected"}>— escolha —</option>${opts(db.categories, c.category)}</select></div>
           <div><label>Localização</label><select onchange="purImportSet(${i},'location',this.value)"><option value="">— sem local —</option>${opts(db.locations, c.location)}</select></div>
