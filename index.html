@@ -740,7 +740,9 @@ function serviceRow(s) {
     <div class="meta"><span class="clientname">${esc(clientName(s.clientId) || s.clientName || "")}</span> · ${fmtDate(s.date)} · ${money(s.totalCents)}</div>
     <div class="tags"><span class="${statusBadge(s.status)}">${statusLabel[s.status] || s.status}</span>${paymentBadge(s)}${s.updatedBy ? `<span class="meta">por ${esc(s.updatedBy)}</span>` : ""}</div>
   </div>
-  <button class="btn sec small noflex" onclick="event.stopPropagation();showReceipt('${s.id}')">Recibo</button></div>`;
+  <div style="display:flex;flex-direction:column;gap:6px;flex:none">
+  ${(db.usagePlans || []).some(pl => pl.serviceId === s.id) ? `<button class="btn sec small noflex" onclick="event.stopPropagation();showServiceMaterials('${s.id}')">📋 Materiais</button>` : ""}
+  <button class="btn sec small noflex" onclick="event.stopPropagation();showReceipt('${s.id}')">Recibo</button></div></div>`;
 }
 function vServicos() {
   const list = [...db.services].sort((a, b) => (b.date || "").localeCompare(a.date || ""));
@@ -966,6 +968,7 @@ function editService(id, presetClient) {
     <div><label>Situação</label><select id="f-status">${Object.entries(statusLabel).map(([v, l]) => `<option value="${v}" ${v === s.status ? "selected" : ""}>${l}</option>`).join("")}</select></div></div>
     <label>Data</label><input id="f-date" type="date" value="${esc(s.date || todayISO())}">
     <label>Observações</label><textarea id="f-notes" rows="2">${esc(s.notes || "")}</textarea>
+    ${id ? usoServiceHistoryHTML(id) : ""}
     <button class="btn" style="margin-top:16px" onclick="saveService('${id || ""}')">Salvar serviço</button>
     ${id ? `<button class="btn danger" style="margin-top:8px" onclick="deleteService('${id}')">Excluir serviço</button>` : ""}
     <button class="btn sec" style="margin-top:8px" onclick="closeSheet()">Cancelar</button>`);
@@ -1186,6 +1189,41 @@ function deleteUsoPlan(id) {
   db.usagePlans = db.usagePlans.filter(x => x.id !== id);
   scheduleSave(); render(true); closeSheet();
   toast("Planejamento excluído");
+}
+/* Histórico de materiais no serviço: planejamento ligado ao serviço fica
+   registrado nele (planejado, baixado, quando), inclusive depois de
+   concluído. Sem serviço ligado, o histórico fica no próprio planejamento. */
+function usoServicePlans(serviceId) {
+  return (db.usagePlans || []).filter(pl => pl.serviceId === serviceId)
+    .sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
+}
+function usoServiceHistoryHTML(serviceId) {
+  const plans = usoServicePlans(serviceId);
+  if (!plans.length) return "";
+  const fmtWhen = iso => { if (!iso) return ""; const d = new Date(iso); return isNaN(d) ? "" : d.toLocaleDateString("pt-BR") + " " + d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }); };
+  return `<h2 class="sec">📋 Materiais usados neste serviço</h2>` + plans.map(pl => {
+    const hist = (db.stockUses || []).filter(u => u.planId === pl.id).sort((a, b) => (b.at || "").localeCompare(a.at || ""));
+    return `<div class="card" style="margin:8px 0;padding:12px 14px">
+      <div class="row" style="align-items:center"><div class="grow"><div class="title">${esc(usoPlanTitle(pl))} ${pl.status === "concluido" ? '<span class="badge">concluído</span>' : '<span class="badge warn">aberto</span>'}</div></div>
+      <button class="btn sec small noflex" onclick="openUsoPlan('${pl.id}')">Abrir</button></div>
+      ${(pl.items || []).map(pi => { const st = planItemState(db, pl, pi);
+        return `<div class="meta" style="margin-top:5px">• <b>${esc(pi.name)}</b> — planejado ${fmtQtyNum(st.planned)} ${esc(pi.unit)} · usado ${fmtQtyNum(st.used)}${st.remaining > 0 ? " · falta usar " + fmtQtyNum(st.remaining) : " · ✓ completo"}</div>`; }).join("")}
+      ${hist.length ? `<div class="meta" style="margin-top:8px"><b>Baixas:</b><br>${hist.map(u => `${u.undone ? "<s>" : ""}−${fmtQtyNum(u.qty)} ${esc(u.unit || "")} ${esc(u.name || "")} · ${fmtWhen(u.at)}${u.by ? " · " + esc(u.by) : ""}${u.undone ? "</s> (desfeita)" : ""}`).join("<br>")}</div>` : '<div class="meta" style="margin-top:8px">Nenhuma baixa ainda.</div>'}
+    </div>`;
+  }).join("");
+}
+function showServiceMaterials(serviceId) {
+  const svc = db.services.find(x => x.id === serviceId);
+  if (!svc) return toast("Serviço não encontrado");
+  openSheet("", () => {
+    const s2 = db.services.find(x => x.id === serviceId);
+    if (!s2) return `<h2>Serviço excluído</h2><button class="btn sec" style="margin-top:12px" onclick="closeSheet()">Fechar</button>`;
+    return `<h2>${esc(s2.description)}</h2>
+      <p class="meta"><span class="clientname">${esc(clientName(s2.clientId) || s2.clientName || "")}</span> · ${fmtDate(s2.date)} · ${money(s2.totalCents)}</p>
+      <div class="tags"><span class="${statusBadge(s2.status)}">${statusLabel[s2.status] || s2.status}</span>${paymentBadge(s2)}</div>
+      ${usoServiceHistoryHTML(serviceId) || '<p class="meta" style="margin-top:12px">Nenhum planejamento de material ligado a este serviço ainda. Crie em Uso de Estoque e vincule este serviço.</p>'}
+      <button class="btn sec" style="margin-top:12px" onclick="closeSheet()">Fechar</button>`;
+  });
 }
 /* Formulário do planejamento (novo/editar) */
 function editUsoPlan(id) {
