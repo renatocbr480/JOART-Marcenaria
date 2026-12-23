@@ -1107,7 +1107,7 @@ function usoPlanHTML(id) {
         ${st.remaining < 0 ? `<div class="use-warn">Usou ${fmtQtyNum(-st.remaining)} ${esc(pi.unit)} a mais do que o planejado.</div>` : ""}
         ${pl.status !== "concluido" && st.item ? `<div class="use-baixa">
           <input id="baixa-${pi.id}" inputmode="decimal" value="${fmtQtyNum(sugestao)}" aria-label="Quantidade usada de ${esc(pi.name)}">
-          <button class="btn" onclick="usoBaixa('${pl.id}','${pi.id}')">✓ Usou — dar baixa</button>
+          <button class="btn" onclick="usoBaixa('${pl.id}','${pi.id}')">Usou</button>
           ${st.remaining > 0 ? `<button class="btn sec" style="flex:none" onclick="usoBaixaTudo('${pl.id}','${pi.id}')">Usou tudo (${fmtQtyNum(st.remaining)})</button>` : ""}
         </div>` : ""}
       </div>`;
