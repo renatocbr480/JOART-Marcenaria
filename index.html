@@ -97,6 +97,8 @@ h2.sec{font-size:18px;margin:22px 0 4px}
 .use-pick:last-child{border-bottom:0}
 .tool-card .tool-badge{background:#fdecea;color:var(--red);font-weight:800;border-radius:99px;padding:2px 10px;font-size:12px}
 .tool-card .tool-badge.ok{background:#e7f2e7;color:var(--dark)}
+.tool-card.tool-wide{grid-column:span 2;flex-direction:row;justify-content:center;padding:14px 10px;text-align:left}
+.tool-card.tool-wide .tw-txt{display:flex;flex-direction:column;gap:2px}
 @media print{body>*{display:none!important}#print-area{display:block!important}}
 #print-area{display:none}
 </style>
@@ -395,6 +397,7 @@ function normalize() {
   db.settings = db.settings || {}; db.categories = db.categories || []; db.locations = db.locations || [];
   db.clients = db.clients || []; db.services = db.services || []; db.stock = db.stock || []; db.cutPlans = db.cutPlans || [];
   db.usagePlans = db.usagePlans || []; db.stockUses = db.stockUses || []; normalizePurchases(db);
+  if (!Array.isArray(db.settings.slideJigs)) db.settings.slideJigs = [];
 }
 function isEditingNow() {
   if (document.querySelector("[data-editing]")) return true;
@@ -830,8 +833,8 @@ function render(keepScroll) {
   if (!db) return;
   const y = keepScroll ? window.scrollY : 0;
   $("#hdr-logo").src = db.settings.logo || "";
-  document.querySelectorAll("#bottom-nav button").forEach(b => b.classList.toggle("on", b.dataset.tab === tab || (tab === "compras" && b.dataset.tab === "estoque") || ((tab === "corte" || tab === "uso") && b.dataset.tab === "inicio")));
-  ({ inicio: vInicio, servicos: vServicos, clientes: vClientes, estoque: vEstoque, ajustes: vAjustes, corte: vCorte, compras: vCompras, uso: vUso })[tab]();
+  document.querySelectorAll("#bottom-nav button").forEach(b => b.classList.toggle("on", b.dataset.tab === tab || (tab === "compras" && b.dataset.tab === "estoque") || ((tab === "corte" || tab === "uso" || tab === "gabarito") && b.dataset.tab === "inicio")));
+  ({ inicio: vInicio, servicos: vServicos, clientes: vClientes, estoque: vEstoque, ajustes: vAjustes, corte: vCorte, compras: vCompras, uso: vUso, gabarito: vGabarito })[tab]();
   window.scrollTo(0, y);
 }
 function vInicio() {
@@ -848,6 +851,7 @@ function vInicio() {
     <div class="tools-grid" style="margin-top:2px">
       <button class="tool-card" onclick="openCorte()">${sawBladeSVG(58)}<b>Plano de Corte</b><span>Encaixe das peças nas chapas de MDF</span></button>
       <button class="tool-card" onclick="openUso()"><span style="font-size:44px;line-height:1.25">📋</span><b>Uso de Estoque</b><span>Planejar o material e dar baixa no uso</span>${openPlans.length ? `<span class="tool-badge ${planFaltas ? "" : "ok"}">${openPlans.length} planejamento(s) aberto(s)${planFaltas ? " · ⚠️ falta material" : ""}</span>` : ""}</button>
+      <button class="tool-card tool-wide" onclick="openGabarito()"><span style="font-size:40px;line-height:1">📐</span><span class="tw-txt"><b>Gabarito de Corrediças</b><span>Furo a furo ou calço de madeira pras gavetas</span></span></button>
     </div>
     <div class="grid2" style="margin-top:12px">
       <div class="stat"><span>Vendido no mês</span><b>${money(sold)}</b></div>
@@ -1498,6 +1502,246 @@ function saveUsoPlan() {
   if (tab === "uso" && !sheetStack.length) openUsoPlan(planId);
   else refreshSheet();
 }
+
+/* ---------- Ferramentas: Gabarito de Corrediças ---------- */
+/* Aprovado pelo Renato em 24/12/2026, decidido junto: corrediça telescópica
+   embaixo na gaveta, 1 cm de folga da base da gaveta até a parte de baixo da
+   corrediça e centro a 3,2 cm da base (referência do furo exato). Frente
+   definitiva entra depois; folga entre frentes de 3 mm. Dois modos:
+   furo a furo (centro de cada corrediça a partir da base interna do móvel)
+   e gabaritos de madeira (calço do topo da lateral da gaveta de baixo até a
+   parte de baixo da próxima corrediça). Gabaritos salvos ficam em
+   db.settings.slideJigs — sincronizam pelo Firestore (documento settings,
+   já liberado nas regras) e pelo espelho do Drive, sem precisar de coleção
+   nova nem mexer nas regras. */
+/*GC-LOGIC-START*/
+const gcRound1 = n => Math.round((+n || 0) * 10) / 10;
+function gcCalc(cfg) {
+  const vao = +cfg.vao || 0, gap = Math.max(0, +cfg.gap || 0), boxH = +cfg.boxH || 0;
+  const center = +cfg.center > 0 ? +cfg.center : 32;
+  /* Parte de baixo da corrediça: com o centro padrão de 32 mm fica a 10 mm
+     da base da gaveta (o 1 cm de folga do gabarito deles). */
+  const bottomOff = center - 22;
+  const fronts = (cfg.fronts || []).map(f => +f || 0);
+  const rows = [], warnings = [];
+  let frontBottom = 0;
+  fronts.forEach((frontH, i) => {
+    const off = cfg.pos === "centrada" ? (frontH - boxH) / 2 : cfg.pos === "livre" ? (+cfg.offset || 0) : 0;
+    const boxBottom = frontBottom + off, boxTop = boxBottom + boxH;
+    const slideBottom = boxBottom + bottomOff, slideCenter = boxBottom + center;
+    const prev = rows[i - 1] || null;
+    rows.push({
+      n: i + 1, frontH, frontBottom, frontTop: frontBottom + frontH,
+      boxBottom, boxTop, slideBottom, slideCenter,
+      holeGap: prev ? slideCenter - prev.slideCenter : null,
+      calco: prev ? slideBottom - prev.boxTop : slideBottom,
+      folgaFrente: prev ? boxBottom - prev.frontTop : null
+    });
+    frontBottom += frontH + gap;
+  });
+  const somaFrentes = fronts.reduce((a, f) => a + f, 0) + gap * Math.max(0, fronts.length - 1);
+  const diffVao = vao > 0 ? vao - somaFrentes : null;
+  if (diffVao !== null && diffVao < -0.5) warnings.push({ level: "err", text: "Falta " + gcFmt(-diffVao) + " no vão: frentes + folgas somam " + gcFmt(somaFrentes) + " e o vão é " + gcFmt(vao) + "." });
+  else if (diffVao !== null && diffVao > 0.5) warnings.push({ level: "warn", text: "Sobra " + gcFmt(diffVao) + " no vão (frentes + folgas = " + gcFmt(somaFrentes) + "). A sobra fica em cima, do jeito que está calculado." });
+  rows.forEach(r => {
+    if (r.folgaFrente !== null && r.folgaFrente < 0) warnings.push({ level: "err", text: "A caixa da gaveta " + r.n + " pega na frente da gaveta " + (r.n - 1) + " (invade " + gcFmt(-r.folgaFrente) + ")." });
+    else if (r.folgaFrente !== null && r.folgaFrente < 2) warnings.push({ level: "warn", text: "Espaço apertado entre a caixa da gaveta " + r.n + " e a frente da de baixo: só " + gcFmt(r.folgaFrente) + "." });
+    if (r.n > 1 && r.calco < 0) warnings.push({ level: "err", text: "Sem espaço pro calço entre a gaveta " + (r.n - 1) + " e a " + r.n + ": a próxima corrediça ficaria " + gcFmt(-r.calco) + " abaixo do topo da lateral." });
+    if (r.boxBottom < 0) warnings.push({ level: "err", text: "A caixa da gaveta " + r.n + " fica abaixo da base interna do móvel." });
+    if (vao > 0 && r.boxTop > vao + 0.5) warnings.push({ level: "err", text: "A caixa da gaveta " + r.n + " passa do vão em " + gcFmt(r.boxTop - vao) + "." });
+    if (vao > 0 && r.slideCenter > vao) warnings.push({ level: "err", text: "O centro da corrediça da gaveta " + r.n + " fica acima do vão." });
+  });
+  const calcos = rows.slice(1).map(r => r.calco);
+  const umCalcoSo = calcos.length > 1 && calcos.every(c => Math.abs(c - calcos[0]) < 0.05);
+  return { rows, somaFrentes, diffVao, warnings, umCalcoSo, bottomOff };
+}
+function gcFmt(mm, unit) {
+  const v = unit === "cm" ? gcRound1(mm / 10) : gcRound1(mm);
+  return String(v).replace(".", ",") + " " + (unit === "cm" ? "cm" : "mm");
+}
+/*GC-LOGIC-END*/
+let gc = null;
+function gcNew() {
+  gc = { id: null, name: "", serviceId: "", vao: "", qty: 4, frontMode: "iguais", frontH: "", fronts: [],
+    gap: 3, boxH: "", pos: "alinhada", offset: 0, center: 32, mode: "furo", unit: "mm" };
+  try { const last = JSON.parse(localStorage.getItem("joart-gabarito-last") || "null"); if (last) gc = { ...gc, ...last, id: null }; } catch (e) {}
+}
+gcNew();
+const gcNum = v => { const n = parseFloat(String(v ?? "").replace(/\s/g, "").replace(",", ".")); return isNaN(n) ? 0 : n; };
+function gcRemember() { try { localStorage.setItem("joart-gabarito-last", JSON.stringify({ ...gc, id: null })); } catch (e) {} }
+function gcFronts() {
+  const qty = Math.max(1, Math.min(12, Math.floor(gcNum(gc.qty)) || 1));
+  if (gc.frontMode === "diferentes") return Array.from({ length: qty }, (_, i) => gcNum(gc.fronts[i]));
+  return Array.from({ length: qty }, () => gcNum(gc.frontH));
+}
+function gcConfig() {
+  return { vao: gcNum(gc.vao), fronts: gcFronts(), gap: gcNum(gc.gap), boxH: gcNum(gc.boxH),
+    pos: gc.pos, offset: gcNum(gc.offset), center: gcNum(gc.center) || 32 };
+}
+function gcReady() { const c = gcConfig(); return c.vao > 0 && c.boxH > 0 && c.fronts.every(f => f > 0); }
+function openGabarito() {
+  if (tab !== "gabarito") {
+    if (tab === "inicio" && !tabPushed) { try { history.pushState({ joartTab: "gabarito" }, ""); tabPushed = true; } catch (e) {} }
+    tab = "gabarito";
+  }
+  render();
+}
+function gcSet(field, value) { gc[field] = value; gcRemember(); gcPaint(); }
+function gcFrontSet(i, value) { gc.fronts[i] = value; gcRemember(); gcPaint(); }
+function gcQty(delta) {
+  gc.qty = Math.max(1, Math.min(12, (Math.floor(gcNum(gc.qty)) || 1) + delta));
+  gcRemember(); render(true);
+}
+function gcFrontMode(mode) {
+  if (mode === "diferentes" && gc.frontMode !== "diferentes") {
+    const qty = Math.max(1, Math.min(12, Math.floor(gcNum(gc.qty)) || 1));
+    gc.fronts = Array.from({ length: qty }, (_, i) => gc.fronts[i] ?? gc.frontH);
+  }
+  gc.frontMode = mode; gcRemember(); render(true);
+}
+function gcPaint() { const el = document.getElementById("gc-result"); if (el) el.innerHTML = gcResultHTML(); }
+function gcDrawing(cfg, res) {
+  const H = 380, W = 300, pad = 26, top = 14, bot = 22;
+  const total = Math.max(cfg.vao, res.somaFrentes, 1);
+  const y = mm => top + (H - top - bot) * (1 - mm / total);
+  const xF = pad + 54, wF = 62, xB = xF + wF + 16, wB = 96;
+  let s = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;max-width:340px;display:block;margin:4px auto" role="img" aria-label="Desenho do vão com as gavetas e os furos das corrediças">`;
+  s += `<rect x="${xF - 8}" y="${y(cfg.vao)}" width="${wF + wB + 32}" height="${y(0) - y(cfg.vao)}" fill="#f4faf4" stroke="#2f7d32" stroke-width="2" rx="4"/>`;
+  res.rows.forEach((r, i) => {
+    const cor = CP_COLORS[i % CP_COLORS.length];
+    s += `<rect x="${xF}" y="${y(r.frontTop)}" width="${wF}" height="${Math.max(2, y(r.frontBottom) - y(r.frontTop))}" fill="${cor}" stroke="#455a64" stroke-width="1.2" rx="3"/>`;
+    s += `<rect x="${xB}" y="${y(r.boxTop)}" width="${wB}" height="${Math.max(2, y(r.boxBottom) - y(r.boxTop))}" fill="#fff" stroke="#607d8b" stroke-width="1.4" rx="3"/>`;
+    s += `<line x1="${xF - 8}" y1="${y(r.slideCenter)}" x2="${xB + wB + 8}" y2="${y(r.slideCenter)}" stroke="#b42318" stroke-width="1.4" stroke-dasharray="5 4"/>`;
+    s += `<circle cx="${xB + 14}" cy="${y(r.slideCenter)}" r="4.5" fill="#b42318"/>`;
+    s += `<text x="${xF - 14}" y="${y(r.slideCenter) + 4}" font-size="12" font-weight="800" fill="#1b3a1e" text-anchor="end">G${r.n}</text>`;
+    s += `<text x="${xB + wB + 12}" y="${y(r.slideCenter) + 4}" font-size="12" font-weight="700" fill="#b42318">${gcFmt(r.slideCenter, gc.unit)}</text>`;
+  });
+  s += `<text x="${xF + wF / 2}" y="${H - 4}" font-size="11" fill="#64756a" text-anchor="middle">frente</text>`;
+  s += `<text x="${xB + wB / 2}" y="${H - 4}" font-size="11" fill="#64756a" text-anchor="middle">caixa</text>`;
+  s += `<text x="${xF - 8}" y="${Math.max(10, y(cfg.vao) - 4)}" font-size="11" font-weight="700" fill="#2f7d32">vão ${gcFmt(cfg.vao, gc.unit)}</text>`;
+  return s + "</svg>";
+}
+function gcResultHTML() {
+  if (!gcReady()) return `<div class="card"><p class="meta" style="margin:0">Preencha o vão, a frente e a caixa — o resultado sai na hora, de baixo pra cima (gaveta 1 é a de baixo).</p></div>`;
+  const cfg = gcConfig(), res = gcCalc(cfg);
+  const big = (label, mm, sub) => `<div class="item"><div class="grow"><div class="title">${label}</div>${sub ? `<div class="meta">${sub}</div>` : ""}</div><div class="qtybox"><div class="qtybig">${gcFmt(mm, gc.unit)}</div></div></div>`;
+  let body = "";
+  if (gc.mode === "furo") {
+    body = res.rows.map(r => big("🎯 Gaveta " + r.n, r.slideCenter,
+      r.holeGap === null ? "centro da corrediça, da base interna pra cima" : "+" + gcFmt(r.holeGap, gc.unit) + " do furo anterior")).join("");
+  } else {
+    body = res.rows.map(r => r.n === 1
+      ? big("🪵 Apoio da 1ª gaveta", r.calco, "da base interna até a parte de baixo da corrediça")
+      : big("🪵 Calço " + (r.n - 1) + " → " + r.n, r.calco, "do topo da lateral da gaveta " + (r.n - 1) + " até a parte de baixo da próxima corrediça")).join("");
+    if (res.umCalcoSo) body += `<div class="use-ok">✅ Um calço só serve pra todas: ${gcFmt(res.rows[1].calco, gc.unit)}.</div>`;
+  }
+  const warns = res.warnings.map(w => `<div class="${w.level === "err" ? "cp-alert" : "use-warn"}" style="margin-top:8px">${w.level === "err" ? "⛔" : "⚠️"} ${esc(w.text)}</div>`).join("");
+  return `<div class="card">
+    <div class="row">
+      <button class="btn ${gc.mode === "furo" ? "" : "sec"} small" onclick="gcSet('mode','furo');render(true)">🎯 Furo a furo</button>
+      <button class="btn ${gc.mode === "madeira" ? "" : "sec"} small" onclick="gcSet('mode','madeira');render(true)">🪵 Madeira</button>
+      <button class="btn sec small noflex" onclick="gcSet('unit','${gc.unit === "mm" ? "cm" : "mm"}');render(true)">${gc.unit === "mm" ? "ver em cm" : "ver em mm"}</button>
+    </div>
+    ${warns}
+    <div style="margin-top:6px">${body}</div>
+    ${gcDrawing(cfg, res)}
+    <button class="btn sec" onclick="gcCopy()">📋 Copiar medidas</button>
+  </div>`;
+}
+function gcCopyText() {
+  const cfg = gcConfig(), res = gcCalc(cfg);
+  const lines = ["Gabarito de Corrediças" + (gc.name ? " — " + gc.name : ""),
+    "Vão " + gcFmt(cfg.vao, gc.unit) + " · " + cfg.fronts.length + " gaveta(s) · frente " + cfg.fronts.map(f => gcFmt(f, gc.unit)).join("/") +
+    " · folga " + gcFmt(cfg.gap, gc.unit) + " · caixa " + gcFmt(cfg.boxH, gc.unit)];
+  if (gc.mode === "furo") res.rows.forEach(r => lines.push("Gaveta " + r.n + ": furo a " + gcFmt(r.slideCenter, gc.unit) + " da base" + (r.holeGap === null ? "" : " (+" + gcFmt(r.holeGap, gc.unit) + " do anterior)")));
+  else res.rows.forEach(r => lines.push(r.n === 1 ? "Apoio da 1ª: " + gcFmt(r.calco, gc.unit) : "Calço " + (r.n - 1) + "→" + r.n + ": " + gcFmt(r.calco, gc.unit)));
+  res.warnings.forEach(w => lines.push((w.level === "err" ? "⛔ " : "⚠️ ") + w.text));
+  return lines.join("\n");
+}
+async function gcCopy() {
+  if (!gcReady()) return toast("Preencha as medidas primeiro");
+  try { await navigator.clipboard.writeText(gcCopyText()); toast("Medidas copiadas 📋"); }
+  catch (e) { toast("Não consegui copiar neste aparelho"); }
+}
+function gcSaved() { return (db.settings && db.settings.slideJigs) || []; }
+function gcSave() {
+  if (!gcReady()) return toast("Preencha vão, frente e caixa antes de salvar");
+  let name = (gc.name || "").trim();
+  if (!name) {
+    const svc = db.services.find(s => s.id === gc.serviceId);
+    name = svc ? cpServiceLabel(svc) : "Gabarito " + fmtDate(todayISO());
+    gc.name = name;
+  }
+  const data = { name, serviceId: gc.serviceId || "", vao: gc.vao, qty: gc.qty, frontMode: gc.frontMode,
+    frontH: gc.frontH, fronts: [...gc.fronts], gap: gc.gap, boxH: gc.boxH, pos: gc.pos,
+    offset: gc.offset, center: gc.center, mode: gc.mode, unit: gc.unit };
+  db.settings = db.settings || {}; db.settings.slideJigs = gcSaved();
+  if (gc.id && db.settings.slideJigs.some(p => p.id === gc.id)) Object.assign(db.settings.slideJigs.find(p => p.id === gc.id), stamp(data));
+  else { const rec = stamp({ id: uid(), ...data }); db.settings.slideJigs.push(rec); gc.id = rec.id; }
+  scheduleSave(); render(true); toast("Gabarito salvo 💾");
+}
+function gcLoad(id) {
+  const p = gcSaved().find(x => x.id === id); if (!p) return;
+  gc = { ...gc, ...p, fronts: [...(p.fronts || [])] };
+  gcRemember(); render();
+}
+function gcDelete(id) {
+  const p = gcSaved().find(x => x.id === id); if (!p) return;
+  if (!confirm("Excluir o gabarito “" + p.name + "”?")) return;
+  db.settings.slideJigs = gcSaved().filter(x => x.id !== id);
+  if (gc.id === id) { const keep = gc; gcNew(); gc = { ...keep, id: null, name: "", serviceId: "" }; }
+  scheduleSave(); render(true); toast("Gabarito excluído");
+}
+function vGabarito() {
+  const saved = [...gcSaved()].sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
+  const services = [...db.services].sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+  const qty = Math.max(1, Math.min(12, Math.floor(gcNum(gc.qty)) || 1));
+  const seg = (cur, val, label, fn) => `<button class="btn ${cur === val ? "" : "sec"} small" onclick="${fn}('${val}')">${label}</button>`;
+  $("#view").innerHTML = `
+    <div class="row" style="align-items:center"><button class="btn sec small noflex" onclick="tab='inicio';render()">← Início</button>
+      <div class="grow" style="display:flex;align-items:center;gap:10px"><span style="font-size:36px;line-height:1">📐</span><div><div class="title" style="font-size:19px">Gabarito de Corrediças</div><div class="meta">Furo a furo ou calço de madeira, de baixo pra cima</div></div></div></div>
+    ${saved.length ? `<h2 class="sec">Gabaritos salvos</h2><div class="card">${saved.map(p => {
+      const svc = db.services.find(s => s.id === p.serviceId);
+      return `<div class="item tapcard" title="Toque para abrir" onclick="gcLoad('${p.id}')"><div class="grow">
+        <div class="title">${esc(p.name)} <span class="pencil">✎</span></div>
+        <div class="meta">${svc ? esc(cpServiceLabel(svc)) + " · " : ""}vão ${esc(p.vao)} mm · ${esc(p.qty)} gaveta(s)${p.updatedBy ? " · por " + esc(p.updatedBy) : ""}</div></div>
+        <button class="btn danger small noflex" onclick="event.stopPropagation();gcDelete('${p.id}')">Excluir</button></div>`;
+    }).join("")}</div>` : ""}
+    <h2 class="sec">${gc.id ? "Editar gabarito" : "Novo gabarito"}</h2>
+    <div class="card">
+      <div class="grid2">
+        <div><label>Altura interna do vão (mm)</label><input inputmode="decimal" value="${esc(gc.vao)}" placeholder="Ex.: 717" oninput="gcSet('vao',this.value)"></div>
+        <div><label>Quantidade de gavetas</label><div class="row"><button class="qtybtn" onclick="gcQty(-1)">−</button><input inputmode="numeric" style="text-align:center;font-weight:800" value="${qty}" onchange="gc.qty=this.value;gcRemember();render(true)"><button class="qtybtn" onclick="gcQty(1)">+</button></div></div>
+      </div>
+      <label>Altura das frentes</label>
+      <div class="row">${seg(gc.frontMode, "iguais", "Todas iguais", "gcFrontMode")}${seg(gc.frontMode, "diferentes", "Uma por uma", "gcFrontMode")}</div>
+      ${gc.frontMode === "iguais"
+        ? `<label>Frente de cada gaveta (mm)</label><input inputmode="decimal" value="${esc(gc.frontH)}" placeholder="Ex.: 177" oninput="gcSet('frontH',this.value)">`
+        : Array.from({ length: qty }, (_, i) => `<label>Frente da gaveta ${i + 1}${i === 0 ? " (de baixo)" : i === qty - 1 ? " (de cima)" : ""} (mm)</label><input inputmode="decimal" value="${esc(gc.fronts[i] ?? "")}" placeholder="Ex.: 177" oninput="gcFrontSet(${i},this.value)">`).join("")}
+      <div class="grid2">
+        <div><label>Folga entre frentes (mm)</label><input inputmode="decimal" value="${esc(gc.gap)}" oninput="gcSet('gap',this.value)"></div>
+        <div><label>Altura da caixa / lateral (mm)</label><input inputmode="decimal" value="${esc(gc.boxH)}" placeholder="Ex.: 150" oninput="gcSet('boxH',this.value)"></div>
+      </div>
+      <label>Caixa em relação à frente</label>
+      <div class="row">${seg(gc.pos, "alinhada", "Base alinhada", "gcPos")}${seg(gc.pos, "centrada", "Centrada", "gcPos")}${seg(gc.pos, "livre", "Medida livre", "gcPos")}</div>
+      ${gc.pos === "livre" ? `<label>Base da caixa acima da base da frente (mm)</label><input inputmode="decimal" value="${esc(gc.offset)}" oninput="gcSet('offset',this.value)">` : ""}
+      <label>Centro da corrediça da base da gaveta (mm)</label>
+      <input inputmode="decimal" value="${esc(gc.center)}" oninput="gcSet('center',this.value)">
+      <p class="meta">Padrão de vocês: 32 mm (1 cm de folga embaixo da corrediça).</p>
+    </div>
+    <div id="gc-result">${gcResultHTML()}</div>
+    <div class="card">
+      <label>Nome do gabarito</label><input value="${esc(gc.name)}" placeholder="Ex.: Cômoda do quarto" oninput="gcSet('name',this.value)">
+      <label>Serviço / cliente (opcional)</label>
+      <select onchange="gcSet('serviceId',this.value)"><option value="">— sem vínculo —</option>
+        ${services.map(s => `<option value="${s.id}" ${s.id === gc.serviceId ? "selected" : ""}>${esc(cpServiceLabel(s))}</option>`).join("")}</select>
+      <div class="row" style="margin-top:12px">
+        <button class="btn sec" onclick="gcSave()">💾 Salvar gabarito</button>
+        <button class="btn sec" onclick="gcNew();localStorage.removeItem('joart-gabarito-last');gcNew();render()">Novo gabarito</button>
+      </div>
+    </div>`;
+}
+function gcPos(pos) { gc.pos = pos; gcRemember(); render(true); }
 
 /* ---------- Ferramentas: Plano de Corte ---------- */
 function sawBladeSVG(size) {
