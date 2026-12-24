@@ -505,15 +505,15 @@ function mergeDb(base, local, remote) {
 }
 /*MERGE-LOGIC-END*/
 
-/* ---------- Piloto Firestore (teste, DESLIGADO por padrão) ----------
-   Sincronização em tempo real lado a lado com o Drive, aprovada pelo Renato
-   em 24/12/2026. Com o piloto desligado, nada disto roda e o aplicativo se
-   comporta exatamente como antes. Ligado (só no aparelho de quem ligou):
-   os dados de movimentação sincronizam pela coleção joartMarcenaria do
-   Firestore (um documento por tipo de dado, conteúdo em JSON), com a mesma
-   mesclagem de conflitos do Drive, e o Drive continua recebendo o espelho
-   a cada salvamento — foto/anexo continua no Drive. Desligar volta pro
-   Drive sem perder nada, porque o espelho nunca parou. */
+/* ---------- Sincronização em tempo real (Firestore, PADRÃO da equipe) ----------
+   Aprovada pelo Renato em 24/12/2026: Firebase é o padrão pra equipe toda
+   (Renato, Josenor e Jhonatan) e o Drive fica quietinho em segundo plano
+   como espelho/reserva — foto/anexo continua no Drive. Os dados de
+   movimentação sincronizam pela coleção joartMarcenaria do Firestore (um
+   documento por tipo de dado, conteúdo em JSON), com a mesma mesclagem de
+   conflitos do Drive. Dá pra desligar num aparelho nos Ajustes (volta a
+   sincronizar só pelo Drive, como antes) sem perder nada, porque o espelho
+   nunca parou. Quem não é da equipe não entra no Firestore (regras). */
 /*PILOT-LOGIC-START*/
 const PILOT_KEYS = ["settings", "categories", "locations", "clients", "services", "stock", "cutPlans", "purchases", "usagePlans", "stockUses"];
 function pilotCounts(d) {
@@ -534,7 +534,11 @@ function pilotAssemble(docs) { // docs: {chave: {json}} -> db ou null se incompl
   return out;
 }
 /*PILOT-LOGIC-END*/
-const pilotOn = () => localStorage.getItem("joart-sync-mode") === "firestore";
+const TEAM_EMAILS = ["renatocbr480@gmail.com", "josenor.humaita@gmail.com", "jhonatansonylive@gmail.com"];
+const isTeam = () => !!(user && TEAM_EMAILS.includes((user.email || "").toLowerCase()));
+// Padrão: tempo real ligado pra equipe; só desliga se a pessoa desligar
+// neste aparelho (Ajustes), o que grava "drive" na preferência local.
+const pilotOn = () => isTeam() && localStorage.getItem("joart-sync-mode") !== "drive";
 let fsUnsub = null, fsBase = null, fsBusy = false, fsStarted = false, fsWriteAgain = false;
 function fsCol() {
   if (!hasFirebase || !firebase.firestore) throw new Error("Firestore não carregou neste aparelho.");
@@ -567,7 +571,7 @@ async function pilotWrite(showSaved) {
     if (showSaved) savebar("Salvo ⚡", "ok");
   } catch (e) {
     // Falha visível, sem perder nada: Drive continua como espelho e tentamos de novo.
-    savebar("Piloto Firestore não sincronizou agora (" + (e.code || e.message) + ") — dados guardados neste aparelho e no Drive.", "err");
+    savebar("Tempo real não sincronizou agora (" + (e.code || e.message) + ") — dados guardados neste aparelho e no Drive.", "err");
     setTimeout(() => { if (pilotOn()) pilotWrite(); }, 15000);
   } finally { fsBusy = false; if (fsWriteAgain) { const again = fsWriteAgain; fsWriteAgain = false; pilotWrite(again); } }
 }
@@ -588,14 +592,21 @@ async function pilotStart() {
       const counts = check.exists ? check.data().counts : null;
       const mine = pilotCounts(db);
       const ok = counts && PILOT_KEYS.every(k => counts[k] === mine[k]);
-      toast(ok ? "Piloto Firestore ligado ✓ Dados enviados e conferidos (" + mine.stock + " itens, " + mine.services + " serviços, " + mine.clients + " clientes)."
-               : "Piloto Firestore ligado, mas a conferência de contagens não bateu — confira antes de confiar no teste.");
+      toast(ok ? "Sincronização em tempo real ligada ⚡ Dados enviados e conferidos (" + mine.stock + " itens, " + mine.services + " serviços, " + mine.clients + " clientes)."
+               : "Sincronização em tempo real ligada, mas a conferência de contagens não bateu — avise o Renato antes de confiar.");
     } else {
-      const merged = mergeDb(fsBase || baseDb, db, remote).merged;
+      /* Primeira abertura neste aparelho (ex.: pai/Jhonatan já no padrão novo):
+         db acabou de vir do Drive e o Firestore pode estar mais novo ou mais
+         velho que ele. Mescla SEM base (união dos dois lados, registro
+         alterado nos dois fica o mais recente) — assim nenhuma alteração
+         feita só no Drive é revertida pelo Firestore velho, e nenhuma feita
+         só no Firestore se perde. Depois empurra o resultado pros dois. */
+      const merged = mergeDb(null, db, remote).merged;
       fsBase = cloneDb(remote);
       if (!sameJSON(db, merged)) { db = merged; normalize(); cacheSave(); if (!sheetStack.length) render(true); }
       if (!sameJSON(merged, remote)) await pilotWrite();
-      else toast("Piloto Firestore ligado ✓ Sincronizando em tempo real; Drive continua como espelho.");
+      if (!sameJSON(merged, baseDb)) saveNow(); // espelho do Drive em dia, em silêncio
+      toast("Sincronização em tempo real ligada ⚡");
     }
     fsUnsub = col.onSnapshot(s2 => {
       if (s2.metadata.hasPendingWrites) return; // eco da própria escrita
@@ -612,10 +623,10 @@ async function pilotStart() {
         if (!sameJSON(db, baseDb)) saveNow(); // mantém o espelho do Drive em dia
       }
       if (!sameJSON(merged2, remote2)) pilotWrite();
-    }, e => savebar("Piloto Firestore perdeu a conexão (" + (e.code || e.message) + ") — Drive continua valendo.", "err"));
+    }, e => savebar("Tempo real perdeu a conexão (" + (e.code || e.message) + ") — Drive continua valendo.", "err"));
   } catch (e) {
     fsStarted = false;
-    savebar("Não consegui ligar o piloto Firestore (" + (e.code || e.message) + "). Se for permissão, as regras da coleção joartMarcenaria ainda não foram publicadas no console do Firebase.", "err");
+    savebar("Não consegui ligar a sincronização em tempo real (" + (e.code || e.message) + ") — o Drive continua valendo; avise o Renato.", "err");
   }
 }
 function pilotStop() {
@@ -623,15 +634,15 @@ function pilotStop() {
   fsStarted = false; fsBase = null;
 }
 async function togglePilot() {
-  if (!user || user.email !== OWNER_EMAIL) return;
+  if (!isTeam()) return;
   if (pilotOn()) {
+    if (!confirm("Desligar a sincronização em tempo real neste aparelho?\n\nEle volta a sincronizar só pelo Drive, como antes. Dá pra religar quando quiser, sem perder nada.")) return;
     localStorage.setItem("joart-sync-mode", "drive");
     pilotStop();
-    toast("Piloto desligado — sincronização só pelo Drive, como antes ✓");
+    toast("Tempo real desligado neste aparelho — sincronização só pelo Drive, como antes ✓");
     render(true);
   } else {
-    if (!confirm("Ligar o teste de sincronização em tempo real (Firestore) neste aparelho?\n\nOs dados passam a sincronizar na hora e o Drive continua recebendo o espelho a cada salvamento. Dá pra desligar quando quiser, sem perder nada.")) return;
-    localStorage.setItem("joart-sync-mode", "firestore");
+    localStorage.removeItem("joart-sync-mode"); // volta pro padrão: tempo real ligado
     render(true);
     await pilotStart();
     render(true);
@@ -639,7 +650,7 @@ async function togglePilot() {
 }
 async function saveNow() {
   clearTimeout(saveTimer); saveTimer = null;
-  // Piloto ligado: o Drive é só espelho/reserva em segundo plano, sem faixa
+  // Tempo real ligado: o Drive é só espelho/reserva em segundo plano, sem faixa
   // a cada alteração — o indicador visível é o "Salvo ⚡" do tempo real.
   // Erro de verdade continua aparecendo, com o motivo.
   const pilot = pilotOn();
@@ -706,6 +717,22 @@ async function checkRemoteUpdates() {
       if (remoteNotifiedFor !== meta.modifiedTime) { remoteNotifiedFor = meta.modifiedTime; toast("Há dados novos da marcenaria — feche esta telinha para atualizar."); }
       return;
     }
+    if (pilotOn()) {
+      /* Tempo real ligado: o Drive é espelho, então mudança lá pode ser só o
+         espelho de outro aparelho — ou alteração de quem desligou o tempo
+         real. Mescla (nunca sobrescreve) e empurra pro Firestore, em silêncio. */
+      const remoteDrive = JSON.parse(await (await drive(`https://www.googleapis.com/drive/v3/files/${fileId}?alt=media&supportsAllDrives=true`)).text());
+      if (dirtyLocal || pendingSync || saveTimer || sheetStack.length || isEditingNow()) return;
+      const merged = mergeDb(baseDb, db, remoteDrive).merged;
+      baseDb = cloneDb(remoteDrive); loadedModified = meta.modifiedTime; remoteUpdatePending = null;
+      if (!sameJSON(db, merged)) {
+        db = merged; normalize(); cacheSave(); render(true);
+        toast("Atualização recebida ⚡");
+        await pilotWrite();
+        if (!sameJSON(db, baseDb)) saveNow();
+      }
+      return;
+    }
     if (await loadData(true)) { render(true); savebar("Dados atualizados ✓", "ok"); }
   } catch (e) { /* sem rede/token: tenta de novo no próximo ciclo */ }
   finally { checkingRemote = false; }
@@ -724,7 +751,7 @@ function applyPendingRemoteUpdate() {
 
 async function startApp() {
   const hadCache = !!db, prevFileId = fileId, prevLoadedModified = loadedModified;
-  savebar(hadCache ? "Sincronizando com o Drive…" : "Procurando a pasta “JOART Marcenaria” no Drive…");
+  savebar(hadCache ? (pilotOn() ? "Sincronizando ⚡" : "Sincronizando com o Drive…") : "Procurando a pasta “JOART Marcenaria” no Drive…");
   try {
     const result = await findFolderAndFile();
     if (result === "no-access") {
@@ -1012,9 +1039,9 @@ function vAjustes() {
     <h2 class="sec">Pasta no Google Drive</h2>
     <div class="card"><p class="meta">Os dados ficam no arquivo <b>${FILE_NAME}</b>, dentro da pasta <b>“${FOLDER_NAME}”</b> no Drive do dono. Para um funcionário usar o aplicativo, compartilhe essa pasta no Google Drive com o e-mail dele como <b>editor</b> — ao entrar aqui com a conta dele, ele usa os mesmos dados.</p>
       ${folderLink ? `<a href="${esc(folderLink)}" target="_blank" rel="noopener"><button class="btn sec">Abrir a pasta no Drive</button></a>` : ""}</div>
-    ${user && user.email === OWNER_EMAIL ? `<h2 class="sec">Teste: sincronização em tempo real</h2>
-    <div class="card"><p class="meta">Piloto <b>${pilotOn() ? "LIGADO ⚡" : "desligado"}</b> neste aparelho. Ligado, os dados sincronizam na hora pelo Firestore e o Drive continua recebendo o espelho a cada salvamento. Desligado, tudo como sempre foi. Só você vê este cartão.</p>
-      <button class="btn ${pilotOn() ? "sec" : ""}" style="margin-top:10px" onclick="togglePilot()">${pilotOn() ? "Desligar o teste" : "⚡ Ligar o teste neste aparelho"}</button></div>` : ""}
+    ${isTeam() ? `<h2 class="sec">Sincronização em tempo real</h2>
+    <div class="card"><p class="meta">Tempo real <b>${pilotOn() ? "LIGADO ⚡" : "desligado"}</b> neste aparelho — é o padrão da equipe: alteração de um aparece na hora no aparelho do outro. O Drive continua guardando uma cópia de reserva em segundo plano, junto com foto e anexo. Se algo der errado, dá pra desligar aqui e voltar pro jeito antigo, sem perder nada.</p>
+      <button class="btn ${pilotOn() ? "sec" : ""}" style="margin-top:10px" onclick="togglePilot()">${pilotOn() ? "Desligar neste aparelho" : "⚡ Ligar neste aparelho"}</button></div>` : ""}
     <h2 class="sec">Dados do recibo</h2>
     <div class="card">
       <label>Nome da marcenaria</label><input id="set-name" value="${esc(s.businessName || "JOART Marcenaria")}">
