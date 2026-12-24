@@ -142,6 +142,7 @@ h2.sec{font-size:18px;margin:22px 0 4px}
 
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 <script>
 "use strict";
 const firebaseConfig = {
@@ -503,6 +504,136 @@ function mergeDb(base, local, remote) {
   return { merged: out, conflicts: stats.conflicts };
 }
 /*MERGE-LOGIC-END*/
+
+/* ---------- Piloto Firestore (teste, DESLIGADO por padrão) ----------
+   Sincronização em tempo real lado a lado com o Drive, aprovada pelo Renato
+   em 24/12/2026. Com o piloto desligado, nada disto roda e o aplicativo se
+   comporta exatamente como antes. Ligado (só no aparelho de quem ligou):
+   os dados de movimentação sincronizam pela coleção joartMarcenaria do
+   Firestore (um documento por tipo de dado, conteúdo em JSON), com a mesma
+   mesclagem de conflitos do Drive, e o Drive continua recebendo o espelho
+   a cada salvamento — foto/anexo continua no Drive. Desligar volta pro
+   Drive sem perder nada, porque o espelho nunca parou. */
+/*PILOT-LOGIC-START*/
+const PILOT_KEYS = ["settings", "categories", "locations", "clients", "services", "stock", "cutPlans", "purchases", "usagePlans", "stockUses"];
+function pilotCounts(d) {
+  const out = {};
+  for (const k of PILOT_KEYS) out[k] = Array.isArray(d && d[k]) ? d[k].length : (d && d[k] ? 1 : 0);
+  return out;
+}
+function pilotDiffKeys(base, next) {
+  return PILOT_KEYS.filter(k => !sameJSON(base ? base[k] : undefined, next ? next[k] : undefined));
+}
+function pilotAssemble(docs) { // docs: {chave: {json}} -> db ou null se incompleto
+  if (!docs || !docs.meta) return null;
+  const out = { version: 1 };
+  for (const k of PILOT_KEYS) {
+    if (!docs[k] || typeof docs[k].json !== "string") return null;
+    try { out[k] = JSON.parse(docs[k].json); } catch (e) { return null; }
+  }
+  return out;
+}
+/*PILOT-LOGIC-END*/
+const pilotOn = () => localStorage.getItem("joart-sync-mode") === "firestore";
+let fsUnsub = null, fsBase = null, fsBusy = false, fsStarted = false;
+function fsCol() {
+  if (!hasFirebase || !firebase.firestore) throw new Error("Firestore não carregou neste aparelho.");
+  return firebase.firestore().collection("joartMarcenaria");
+}
+function pilotDocData(key, value) {
+  return { json: JSON.stringify(value ?? (key === "settings" ? {} : [])), updatedAt: new Date().toISOString(), updatedBy: user ? (user.email || "") : "" };
+}
+async function pilotWrite() {
+  if (!pilotOn() || !db || fsBusy) return;
+  fsBusy = true;
+  try {
+    const col = fsCol();
+    const localSnap = cloneDb(db);
+    const result = await firebase.firestore().runTransaction(async tx => {
+      const snaps = await Promise.all([...PILOT_KEYS, "meta"].map(k => tx.get(col.doc(k))));
+      const docs = {};
+      snaps.forEach((sn, i) => { if (sn.exists) docs[[...PILOT_KEYS, "meta"][i]] = sn.data(); });
+      const remote = pilotAssemble(docs);
+      // Mescla dentro da transação: ninguém passa por cima de ninguém.
+      const merged = remote ? mergeDb(fsBase, localSnap, remote).merged : localSnap;
+      for (const k of pilotDiffKeys(remote, merged)) tx.set(col.doc(k), pilotDocData(k, merged[k]));
+      tx.set(col.doc("meta"), { counts: pilotCounts(merged), updatedAt: new Date().toISOString(), updatedBy: user ? (user.email || "") : "" });
+      return merged;
+    });
+    fsBase = cloneDb(result);
+    if (!sameJSON(db, result)) { db = result; normalize(); cacheSave(); if (!sheetStack.length) render(true); }
+  } catch (e) {
+    // Falha visível, sem perder nada: Drive continua como espelho e tentamos de novo.
+    savebar("Piloto Firestore não sincronizou agora (" + (e.code || e.message) + ") — dados guardados neste aparelho e no Drive.", "err");
+    setTimeout(() => { if (pilotOn()) pilotWrite(); }, 15000);
+  } finally { fsBusy = false; }
+}
+async function pilotStart() {
+  if (!pilotOn() || fsStarted || !db || !user) return;
+  fsStarted = true;
+  try {
+    try { await firebase.firestore().enablePersistence({ synchronizeTabs: false }); } catch (e) { /* outra aba aberta: segue sem cache offline do Firestore */ }
+    const col = fsCol();
+    const snap = await col.get();
+    const docs = {};
+    snap.forEach(d => { docs[d.id] = d.data(); });
+    const remote = pilotAssemble(docs);
+    if (!remote) {
+      // Primeira carga: sobe os dados atuais e confere as contagens de volta.
+      await pilotWrite();
+      const check = await col.doc("meta").get();
+      const counts = check.exists ? check.data().counts : null;
+      const mine = pilotCounts(db);
+      const ok = counts && PILOT_KEYS.every(k => counts[k] === mine[k]);
+      toast(ok ? "Piloto Firestore ligado ✓ Dados enviados e conferidos (" + mine.stock + " itens, " + mine.services + " serviços, " + mine.clients + " clientes)."
+               : "Piloto Firestore ligado, mas a conferência de contagens não bateu — confira antes de confiar no teste.");
+    } else {
+      const merged = mergeDb(fsBase || baseDb, db, remote).merged;
+      fsBase = cloneDb(remote);
+      if (!sameJSON(db, merged)) { db = merged; normalize(); cacheSave(); if (!sheetStack.length) render(true); }
+      if (!sameJSON(merged, remote)) await pilotWrite();
+      else toast("Piloto Firestore ligado ✓ Sincronizando em tempo real; Drive continua como espelho.");
+    }
+    fsUnsub = col.onSnapshot(s2 => {
+      if (s2.metadata.hasPendingWrites) return; // eco da própria escrita
+      const d2 = {};
+      s2.forEach(d => { d2[d.id] = d.data(); });
+      const remote2 = pilotAssemble(d2);
+      if (!remote2 || sameJSON(remote2, fsBase)) return;
+      const merged2 = mergeDb(fsBase, db, remote2).merged;
+      fsBase = cloneDb(remote2);
+      if (!sameJSON(db, merged2)) {
+        db = merged2; normalize(); cacheSave();
+        if (!sheetStack.length && !isEditingNow()) render(true);
+        toast("Atualização recebida em tempo real ⚡");
+        if (!sameJSON(db, baseDb)) saveNow(); // mantém o espelho do Drive em dia
+      }
+      if (!sameJSON(merged2, remote2)) pilotWrite();
+    }, e => savebar("Piloto Firestore perdeu a conexão (" + (e.code || e.message) + ") — Drive continua valendo.", "err"));
+  } catch (e) {
+    fsStarted = false;
+    savebar("Não consegui ligar o piloto Firestore (" + (e.code || e.message) + "). Se for permissão, as regras da coleção joartMarcenaria ainda não foram publicadas no console do Firebase.", "err");
+  }
+}
+function pilotStop() {
+  if (fsUnsub) { fsUnsub(); fsUnsub = null; }
+  fsStarted = false; fsBase = null;
+}
+async function togglePilot() {
+  if (!user || user.email !== OWNER_EMAIL) return;
+  if (pilotOn()) {
+    localStorage.setItem("joart-sync-mode", "drive");
+    pilotStop();
+    toast("Piloto desligado — sincronização só pelo Drive, como antes ✓");
+    render(true);
+  } else {
+    if (!confirm("Ligar o teste de sincronização em tempo real (Firestore) neste aparelho?\n\nOs dados passam a sincronizar na hora e o Drive continua recebendo o espelho a cada salvamento. Dá pra desligar quando quiser, sem perder nada.")) return;
+    localStorage.setItem("joart-sync-mode", "firestore");
+    render(true);
+    await pilotStart();
+    render(true);
+  }
+}
 async function saveNow() {
   clearTimeout(saveTimer); saveTimer = null;
   if (!tokenValid()) { dirtyLocal = true; setPending(true); cacheSave(); showReconnect(true); trySilentRenew(); savebar("Alterações guardadas neste aparelho — reconecte ao Drive para sincronizar.", "err"); return; }
@@ -550,7 +681,7 @@ async function saveNow() {
   } catch (e) { dirtyLocal = true; setPending(true); cacheSave(); showReconnect(true); savebar("Sem sincronizar agora — alterações guardadas neste aparelho e enviadas quando a conexão voltar.", "err"); }
   finally { saving = false; if (dirtyWhileSaving) { dirtyWhileSaving = false; scheduleSave(); } }
 }
-function scheduleSave() { dirtyLocal = true; setPending(true); cacheSave(); clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 900); }
+function scheduleSave() { dirtyLocal = true; setPending(true); cacheSave(); clearTimeout(saveTimer); saveTimer = setTimeout(async () => { if (pilotOn()) await pilotWrite(); saveNow(); }, 900); }
 function changed() { render(true); scheduleSave(); }
 
 /* ---------- Sincronização automática entre aparelhos ---------- */
@@ -621,6 +752,7 @@ async function startApp() {
   $("#savebar").classList.add("hidden");
   showApp(); render(hadCache && !!db);
   startSyncPolling(); checkRemoteUpdates();
+  if (pilotOn()) pilotStart();
   if (tokenValid()) uploadPendingAttachments();
 }
 /* ---------- Telas ---------- */
@@ -873,6 +1005,9 @@ function vAjustes() {
     <h2 class="sec">Pasta no Google Drive</h2>
     <div class="card"><p class="meta">Os dados ficam no arquivo <b>${FILE_NAME}</b>, dentro da pasta <b>“${FOLDER_NAME}”</b> no Drive do dono. Para um funcionário usar o aplicativo, compartilhe essa pasta no Google Drive com o e-mail dele como <b>editor</b> — ao entrar aqui com a conta dele, ele usa os mesmos dados.</p>
       ${folderLink ? `<a href="${esc(folderLink)}" target="_blank" rel="noopener"><button class="btn sec">Abrir a pasta no Drive</button></a>` : ""}</div>
+    ${user && user.email === OWNER_EMAIL ? `<h2 class="sec">Teste: sincronização em tempo real</h2>
+    <div class="card"><p class="meta">Piloto <b>${pilotOn() ? "LIGADO ⚡" : "desligado"}</b> neste aparelho. Ligado, os dados sincronizam na hora pelo Firestore e o Drive continua recebendo o espelho a cada salvamento. Desligado, tudo como sempre foi. Só você vê este cartão.</p>
+      <button class="btn ${pilotOn() ? "sec" : ""}" style="margin-top:10px" onclick="togglePilot()">${pilotOn() ? "Desligar o teste" : "⚡ Ligar o teste neste aparelho"}</button></div>` : ""}
     <h2 class="sec">Dados do recibo</h2>
     <div class="card">
       <label>Nome da marcenaria</label><input id="set-name" value="${esc(s.businessName || "JOART Marcenaria")}">
@@ -894,6 +1029,7 @@ function vAjustes() {
 async function reloadData() { if (!tokenValid()) { showReconnect(true); toast("Reconecte ao Drive para recarregar."); return; } if (dirtyLocal || pendingSync) { toast("Você tem alterações pendentes neste aparelho — vou enviá-las primeiro, sem descartar nada."); saveNow(); return; } savebar("Recarregando do Drive…"); try { await loadData(); render(); savebar("Dados recarregados ✓", "ok"); } catch (e) { savebar("Erro ao recarregar: " + e.message, "err"); } }
 async function logout() {
   silentLoggedOut = true; clearTimeout(silentRenewTimer); silentRenewTimer = null;
+  pilotStop();
   ["joart-token", "joart-token-exp", "joart-cache", "joart-pending"].forEach(k => localStorage.removeItem(k));
   sessionStorage.removeItem("joart-token"); sessionStorage.removeItem("joart-token-exp");
   try { await attStoreClear(); } catch (e) {}
