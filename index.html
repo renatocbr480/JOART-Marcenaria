@@ -416,6 +416,11 @@ function normalize() {
   db.clients = db.clients || []; db.services = db.services || []; db.stock = db.stock || []; db.cutPlans = db.cutPlans || [];
   db.usagePlans = db.usagePlans || []; db.stockUses = db.stockUses || []; normalizePurchases(db);
   if (!Array.isArray(db.settings.slideJigs)) db.settings.slideJigs = [];
+  /* Tamanhos de corrediça e furos (profundidade do Gabarito): começam com a
+     de 45 cm medida pelo Renato; a equipe cadastra os outros tamanhos na
+     própria tela. Fica em settings, sincronizando igual aos gabaritos. */
+  if (!Array.isArray(db.settings.slideSizes) || !db.settings.slideSizes.length)
+    db.settings.slideSizes = [{ id: "45", cm: 45, holes: [35, 99, 259, 388] }];
 }
 function isEditingNow() {
   if (document.querySelector("[data-editing]")) return true;
@@ -1534,7 +1539,14 @@ function saveUsoPlan() {
    parte de baixo da próxima corrediça). Gabaritos salvos ficam em
    db.settings.slideJigs — sincronizam pelo Firestore (documento settings,
    já liberado nas regras) e pelo espelho do Drive, sem precisar de coleção
-   nova nem mexer nas regras. */
+   nova nem mexer nas regras.
+   Profundidade (fechado com ele no mesmo dia, com foto): a ponta da frente
+   da corrediça fica rente à frente da caixa da gaveta; a frente definitiva
+   de MDF 15 mm fecha embutida, recuada só 2 mm. Recuo da ponta em relação
+   à frente do móvel = espessura da frente + recuo (17 mm no padrão); furo
+   na lateral do móvel = recuo + distância do furo da ponta da corrediça.
+   Furos por tamanho ficam em db.settings.slideSizes (45 cm: 35, 99, 259,
+   388 mm da ponta da frente, medidos por ele). */
 /*GC-LOGIC-START*/
 const gcRound1 = n => Math.round((+n || 0) * 10) / 10;
 function gcCalc(cfg) {
@@ -1582,6 +1594,15 @@ function gcCalc(cfg) {
   const umCalcoSo = calcos.length > 1 && calcos.every(c => Math.abs(c - calcos[0]) < 0.05);
   return { rows, somaFrentes, diffVao, warnings, umCalcoSo, bottomOff, firstGap };
 }
+/* Profundidade: ponta da corrediça rente à frente da caixa; frente
+   embutida recuada `recess` da frente do móvel. */
+function gcDepthCalc(cfg) {
+  const frontThick = Math.max(0, +cfg.frontThick || 0);
+  const recess = Math.max(0, +cfg.recess || 0);
+  const setback = frontThick + recess;
+  const holes = [...new Set((cfg.holes || []).map(h => +h || 0).filter(h => h > 0))].sort((a, b) => a - b);
+  return { frontThick, recess, setback, drawerHoles: holes, cabinetHoles: holes.map(h => setback + h) };
+}
 function gcFmt(mm, unit) {
   const v = unit === "cm" ? gcRound1(mm / 10) : gcRound1(mm);
   return String(v).replace(".", ",") + " " + (unit === "cm" ? "cm" : "mm");
@@ -1590,7 +1611,8 @@ function gcFmt(mm, unit) {
 let gc = null;
 function gcNew() {
   gc = { id: null, name: "", serviceId: "", vao: "", qty: 4, frontMode: "iguais", frontH: "", fronts: [],
-    gap: 3, boxH: "", pos: "alinhada", offset: 0, center: 32, firstGap: 5, mode: "furo", unit: "mm" };
+    gap: 3, boxH: "", pos: "alinhada", offset: 0, center: 32, firstGap: 5, mode: "furo", unit: "mm",
+    slideSizeId: "45", frontThick: 15, frontRecess: 2 };
   try { const last = JSON.parse(localStorage.getItem("joart-gabarito-last") || "null"); if (last) gc = { ...gc, ...last, id: null }; } catch (e) {}
 }
 gcNew();
@@ -1607,6 +1629,37 @@ function gcConfig() {
     firstGap: gc.firstGap === undefined || gc.firstGap === null ? 5 : gcNum(gc.firstGap) };
 }
 function gcReady() { const c = gcConfig(); return c.vao > 0 && c.boxH > 0 && c.fronts.every(f => f > 0); }
+function gcSizes() {
+  const list = db && db.settings && Array.isArray(db.settings.slideSizes) ? db.settings.slideSizes : [];
+  return list.length ? list : [{ id: "45", cm: 45, holes: [35, 99, 259, 388] }];
+}
+function gcSize() { return gcSizes().find(x => x.id === gc.slideSizeId) || gcSizes()[0]; }
+function gcDepth() {
+  const size = gcSize();
+  return { size, res: gcDepthCalc({ holes: size.holes, frontThick: gcNum(gc.frontThick ?? 15), recess: gcNum(gc.frontRecess ?? 2) }) };
+}
+let gcEditSizes = null; /* rascunho do editor de tamanhos (null = fechado) */
+function gcSizesOpen() {
+  gcEditSizes = gcSizes().map(x => ({ id: x.id, cm: x.cm, holes: [...(x.holes || [])].join(", ") }));
+  render(true);
+}
+function gcSizesAdd() { gcEditSizes.push({ id: uid(), cm: "", holes: "" }); render(true); }
+function gcSizesRemove(i) { gcEditSizes.splice(i, 1); render(true); }
+function gcSizesSave() {
+  const clean = [];
+  for (const row of gcEditSizes) {
+    const cm = gcNum(row.cm);
+    const holes = [...new Set(String(row.holes).split(/[^0-9.,]+/).map(gcNum).filter(h => h > 0))].sort((a, b) => a - b);
+    if (cm > 0 && holes.length) clean.push({ id: row.id || uid(), cm, holes });
+  }
+  if (!clean.length) return toast("Cadastre ao menos um tamanho com os furos em mm");
+  clean.sort((a, b) => a.cm - b.cm);
+  db.settings = db.settings || {};
+  db.settings.slideSizes = clean;
+  if (!clean.some(x => x.id === gc.slideSizeId)) gc.slideSizeId = clean[0].id;
+  gcEditSizes = null; gcRemember(); scheduleSave(); render(true);
+  toast("Tamanhos de corrediça salvos ⚙");
+}
 function openGabarito() {
   if (tab !== "gabarito") {
     if (tab === "inicio" && !tabPushed) { try { history.pushState({ joartTab: "gabarito" }, ""); tabPushed = true; } catch (e) {} }
@@ -1649,8 +1702,42 @@ function gcDrawing(cfg, res) {
   s += `<text x="${xF - 8}" y="${Math.max(10, y(cfg.vao) - 4)}" font-size="11" font-weight="700" fill="#2f7d32">móvel ${gcFmt(cfg.vao, gc.unit)}</text>`;
   return s + "</svg>";
 }
+function gcDepthDrawing() {
+  const { size, res } = gcDepth();
+  const len = Math.max((+size.cm || 0) * 10, res.drawerHoles[res.drawerHoles.length - 1] || 0, 1);
+  const W = 320, H = 132, x0 = 34, x1 = W - 14, total = res.setback + len + 12;
+  const x = mm => x0 + (x1 - x0) * mm / total;
+  let s = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;max-width:360px;display:block;margin:4px auto" role="img" aria-label="Desenho lateral da profundidade: frente do móvel, frente da gaveta embutida e furos da corrediça">`;
+  /* frente do móvel (linha) e frente da gaveta embutida */
+  s += `<line x1="${x(0)}" y1="12" x2="${x(0)}" y2="104" stroke="#2f7d32" stroke-width="3"/>`;
+  s += `<rect x="${x(res.recess)}" y="24" width="${Math.max(3, x(res.setback) - x(res.recess))}" height="68" fill="#ffe0b2" stroke="#8d6e00" stroke-width="1.4" rx="2"/>`;
+  /* caixa da gaveta (lateral) e corrediça */
+  s += `<rect x="${x(res.setback)}" y="40" width="${x(res.setback + len) - x(res.setback)}" height="36" fill="#fff" stroke="#607d8b" stroke-width="1.4" rx="3"/>`;
+  s += `<rect x="${x(res.setback)}" y="82" width="${x(res.setback + len) - x(res.setback)}" height="10" fill="#cfd8dc" stroke="#455a64" stroke-width="1.2" rx="2"/>`;
+  res.cabinetHoles.forEach(h => {
+    s += `<circle cx="${x(h)}" cy="87" r="4" fill="#b42318"/>`;
+    s += `<text x="${x(h)}" y="112" font-size="10.5" font-weight="700" fill="#b42318" text-anchor="middle">${gcRound1(gc.unit === "cm" ? h / 10 : h)}</text>`;
+  });
+  s += `<text x="${x(0)}" y="10" font-size="10.5" font-weight="700" fill="#2f7d32" text-anchor="middle">frente do móvel</text>`;
+  s += `<text x="${x(res.setback) + 4}" y="20" font-size="10.5" fill="#64756a">frente da gaveta recuada ${gcFmt(res.recess, gc.unit)}</text>`;
+  s += `<text x="${x(res.setback + len)}" y="126" font-size="10.5" fill="#64756a" text-anchor="end">furos no móvel (${gc.unit}), da frente pra dentro</text>`;
+  return s + "</svg>";
+}
+function gcDepthHTML() {
+  const { size, res } = gcDepth();
+  const big = (label, mm, sub) => `<div class="item"><div class="grow"><div class="title">${label}</div>${sub ? `<div class="meta">${sub}</div>` : ""}</div><div class="qtybox"><div class="qtybig">${gcFmt(mm, gc.unit)}</div></div></div>`;
+  return `<h2 class="sec" style="margin-top:14px">📏 Profundidade — frente embutida</h2>
+    <div class="card">
+      ${big("Ponta da corrediça de " + size.cm + " cm", res.setback, "recuada da frente do móvel (" + gcFmt(res.frontThick, gc.unit) + " da frente + " + gcFmt(res.recess, gc.unit) + " de recuo)")}
+      <p class="meta" style="margin:8px 0 2px"><b>Furos na lateral do móvel</b>, da frente do móvel pra dentro:</p>
+      ${res.cabinetHoles.map((h, i) => big("Furo " + (i + 1) + " no móvel", h)).join("")}
+      <p class="meta" style="margin:8px 0 2px"><b>Furos na lateral da gaveta</b>, da frente da caixa pra dentro:</p>
+      ${res.drawerHoles.map((h, i) => big("Furo " + (i + 1) + " na gaveta", h)).join("")}
+      ${gcDepthDrawing()}
+    </div>`;
+}
 function gcResultHTML() {
-  if (!gcReady()) return `<div class="card"><p class="meta" style="margin:0">Preencha a altura interna do móvel, a frente e a lateral da gaveta — o resultado sai na hora, de baixo pra cima (gaveta 1 é a de baixo).</p></div>`;
+  if (!gcReady()) return `<div class="card"><p class="meta" style="margin:0">Preencha a altura interna do móvel, a frente e a lateral da gaveta — o resultado sai na hora, de baixo pra cima (gaveta 1 é a de baixo).</p></div>` + gcDepthHTML();
   const cfg = gcConfig(), res = gcCalc(cfg);
   const big = (label, mm, sub) => `<div class="item"><div class="grow"><div class="title">${label}</div>${sub ? `<div class="meta">${sub}</div>` : ""}</div><div class="qtybox"><div class="qtybig">${gcFmt(mm, gc.unit)}</div></div></div>`;
   let body = "";
@@ -1674,21 +1761,27 @@ function gcResultHTML() {
     <div style="margin-top:6px">${body}</div>
     ${gcDrawing(cfg, res)}
     <button class="btn sec" onclick="gcCopy()">📋 Copiar medidas</button>
-  </div>`;
+  </div>` + gcDepthHTML();
 }
 function gcCopyText() {
-  const cfg = gcConfig(), res = gcCalc(cfg);
-  const lines = ["Gabarito de Corrediças" + (gc.name ? " — " + gc.name : ""),
-    "Altura interna do móvel " + gcFmt(cfg.vao, gc.unit) + " · " + cfg.fronts.length + " gaveta(s) · frente " + cfg.fronts.map(f => gcFmt(f, gc.unit)).join("/") +
-    " · folga " + gcFmt(cfg.gap, gc.unit) + " · lateral da gaveta " + gcFmt(cfg.boxH, gc.unit) +
-    " · folga da 1ª gaveta " + gcFmt(cfg.firstGap, gc.unit)];
-  if (gc.mode === "furo") res.rows.forEach(r => lines.push("Gaveta " + r.n + ": furo a " + gcFmt(r.slideCenter, gc.unit) + " da base" + (r.holeGap === null ? "" : " (+" + gcFmt(r.holeGap, gc.unit) + " do anterior)")));
-  else res.rows.forEach(r => lines.push(r.n === 1 ? "Apoio da 1ª: " + gcFmt(r.calco, gc.unit) : "Calço " + (r.n - 1) + "→" + r.n + ": " + gcFmt(r.calco, gc.unit)));
-  res.warnings.forEach(w => lines.push((w.level === "err" ? "⛔ " : "⚠️ ") + w.text));
+  const lines = ["Gabarito de Corrediças" + (gc.name ? " — " + gc.name : "")];
+  if (gcReady()) {
+    const cfg = gcConfig(), res = gcCalc(cfg);
+    lines.push("Altura interna do móvel " + gcFmt(cfg.vao, gc.unit) + " · " + cfg.fronts.length + " gaveta(s) · frente " + cfg.fronts.map(f => gcFmt(f, gc.unit)).join("/") +
+      " · folga " + gcFmt(cfg.gap, gc.unit) + " · lateral da gaveta " + gcFmt(cfg.boxH, gc.unit) +
+      " · folga da 1ª gaveta " + gcFmt(cfg.firstGap, gc.unit));
+    if (gc.mode === "furo") res.rows.forEach(r => lines.push("Gaveta " + r.n + ": furo a " + gcFmt(r.slideCenter, gc.unit) + " da base" + (r.holeGap === null ? "" : " (+" + gcFmt(r.holeGap, gc.unit) + " do anterior)")));
+    else res.rows.forEach(r => lines.push(r.n === 1 ? "Apoio da 1ª: " + gcFmt(r.calco, gc.unit) : "Calço " + (r.n - 1) + "→" + r.n + ": " + gcFmt(r.calco, gc.unit)));
+    res.warnings.forEach(w => lines.push((w.level === "err" ? "⛔ " : "⚠️ ") + w.text));
+  }
+  const { size, res: d } = gcDepth();
+  lines.push("Profundidade — corrediça de " + size.cm + " cm · frente de " + gcFmt(d.frontThick, gc.unit) +
+    " recuada " + gcFmt(d.recess, gc.unit) + " · ponta da corrediça a " + gcFmt(d.setback, gc.unit) + " da frente do móvel");
+  lines.push("Furos no móvel (da frente pra dentro): " + d.cabinetHoles.map(h => gcFmt(h, gc.unit)).join(" · "));
+  lines.push("Furos na gaveta (da frente da caixa): " + d.drawerHoles.map(h => gcFmt(h, gc.unit)).join(" · "));
   return lines.join("\n");
 }
 async function gcCopy() {
-  if (!gcReady()) return toast("Preencha as medidas primeiro");
   try { await navigator.clipboard.writeText(gcCopyText()); toast("Medidas copiadas 📋"); }
   catch (e) { toast("Não consegui copiar neste aparelho"); }
 }
@@ -1703,7 +1796,9 @@ function gcSave() {
   }
   const data = { name, serviceId: gc.serviceId || "", vao: gc.vao, qty: gc.qty, frontMode: gc.frontMode,
     frontH: gc.frontH, fronts: [...gc.fronts], gap: gc.gap, boxH: gc.boxH, pos: gc.pos,
-    offset: gc.offset, center: gc.center, firstGap: gc.firstGap ?? 5, mode: gc.mode, unit: gc.unit };
+    offset: gc.offset, center: gc.center, firstGap: gc.firstGap ?? 5, mode: gc.mode, unit: gc.unit,
+    slideSizeId: gcSize().id, slideCm: gcSize().cm, slideHoles: [...gcSize().holes],
+    frontThick: gc.frontThick ?? 15, frontRecess: gc.frontRecess ?? 2 };
   db.settings = db.settings || {}; db.settings.slideJigs = gcSaved();
   if (gc.id && db.settings.slideJigs.some(p => p.id === gc.id)) Object.assign(db.settings.slideJigs.find(p => p.id === gc.id), stamp(data));
   else { const rec = stamp({ id: uid(), ...data }); db.settings.slideJigs.push(rec); gc.id = rec.id; }
@@ -1712,7 +1807,8 @@ function gcSave() {
 function gcLoad(id) {
   const p = gcSaved().find(x => x.id === id); if (!p) return;
   /* Gabarito salvo antes da folga da 1ª gaveta existir assume o padrão 5. */
-  gc = { ...gc, ...p, firstGap: p.firstGap ?? 5, fronts: [...(p.fronts || [])] };
+  gc = { ...gc, ...p, firstGap: p.firstGap ?? 5, fronts: [...(p.fronts || [])],
+    slideSizeId: p.slideSizeId ?? "45", frontThick: p.frontThick ?? 15, frontRecess: p.frontRecess ?? 2 };
   gcRemember(); render();
 }
 function gcDelete(id) {
@@ -1760,6 +1856,33 @@ function vGabarito() {
         <div><label>Centro da corrediça da base da gaveta (mm)</label><input inputmode="decimal" value="${esc(gc.center)}" oninput="gcSet('center',this.value)"></div>
       </div>
       <p class="meta">Padrão de vocês: a lateral da 1ª gaveta sobe 5 mm da base interna do móvel, e o centro da corrediça fica a 32 mm da base da gaveta (1 cm de folga embaixo da corrediça).</p>
+      <h2 class="sec" style="margin-top:14px">📏 Profundidade — frente embutida</h2>
+      <div class="grid2">
+        <div><label>Tamanho da corrediça</label>
+          <select onchange="gcSet('slideSizeId',this.value);render(true)">
+            ${gcSizes().map(x => `<option value="${esc(x.id)}" ${x.id === gcSize().id ? "selected" : ""}>${esc(x.cm)} cm</option>`).join("")}
+          </select></div>
+        <div><label>&nbsp;</label><button class="btn sec" onclick="gcSizesOpen()">⚙ Tamanhos e furos</button></div>
+      </div>
+      <div class="grid2">
+        <div><label>Espessura da frente (mm)</label><input inputmode="decimal" value="${esc(gc.frontThick ?? 15)}" oninput="gcSet('frontThick',this.value)"></div>
+        <div><label>Recuo da frente embutida (mm)</label><input inputmode="decimal" value="${esc(gc.frontRecess ?? 2)}" oninput="gcSet('frontRecess',this.value)"></div>
+      </div>
+      <p class="meta">A ponta da corrediça fica rente à frente da caixa da gaveta; a frente de 15 mm fecha embutida, recuada 2 mm da frente do móvel.</p>
+      ${gcEditSizes ? `<div class="card" style="margin-top:10px">
+        <div class="title">Tamanhos de corrediça e furos</div>
+        <p class="meta">Furos em mm, medidos da ponta da frente da corrediça, separados por vírgula. Ex.: 35, 99, 259, 388.</p>
+        ${gcEditSizes.map((row, i) => `<div class="grid2" style="align-items:end">
+          <div><label>Tamanho (cm)</label><input inputmode="decimal" value="${esc(row.cm)}" placeholder="Ex.: 40" oninput="gcEditSizes[${i}].cm=this.value"></div>
+          <div><label>Furos (mm)</label><div class="row"><input value="${esc(row.holes)}" placeholder="35, 99, 259, 388" oninput="gcEditSizes[${i}].holes=this.value">
+          <button class="btn danger small noflex" onclick="gcSizesRemove(${i})">Excluir</button></div></div>
+        </div>`).join("")}
+        <div class="row" style="margin-top:12px">
+          <button class="btn sec" onclick="gcSizesAdd()">＋ Outro tamanho</button>
+          <button class="btn" onclick="gcSizesSave()">✓ Salvar tamanhos</button>
+          <button class="btn sec" onclick="gcEditSizes=null;render(true)">Cancelar</button>
+        </div>
+      </div>` : ""}
     </div>
     <div id="gc-result">${gcResultHTML()}</div>
     <div class="card">
