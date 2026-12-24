@@ -1559,15 +1559,15 @@ function gcCalc(cfg) {
   });
   const somaFrentes = fronts.reduce((a, f) => a + f, 0) + gap * Math.max(0, fronts.length - 1);
   const diffVao = vao > 0 ? vao - somaFrentes : null;
-  if (diffVao !== null && diffVao < -0.5) warnings.push({ level: "err", text: "Falta " + gcFmt(-diffVao) + " no vão: frentes + folgas somam " + gcFmt(somaFrentes) + " e o vão é " + gcFmt(vao) + "." });
-  else if (diffVao !== null && diffVao > 0.5) warnings.push({ level: "warn", text: "Sobra " + gcFmt(diffVao) + " no vão (frentes + folgas = " + gcFmt(somaFrentes) + "). A sobra fica em cima, do jeito que está calculado." });
+  if (diffVao !== null && diffVao < -0.5) warnings.push({ level: "err", text: "Falta " + gcFmt(-diffVao) + " na altura interna do móvel: frentes + folgas somam " + gcFmt(somaFrentes) + " e a altura interna é " + gcFmt(vao) + "." });
+  else if (diffVao !== null && diffVao > 0.5) warnings.push({ level: "warn", text: "Sobra " + gcFmt(diffVao) + " na altura interna do móvel (frentes + folgas = " + gcFmt(somaFrentes) + "). A sobra fica em cima, do jeito que está calculado." });
   rows.forEach(r => {
-    if (r.folgaFrente !== null && r.folgaFrente < 0) warnings.push({ level: "err", text: "A caixa da gaveta " + r.n + " pega na frente da gaveta " + (r.n - 1) + " (invade " + gcFmt(-r.folgaFrente) + ")." });
-    else if (r.folgaFrente !== null && r.folgaFrente < 2) warnings.push({ level: "warn", text: "Espaço apertado entre a caixa da gaveta " + r.n + " e a frente da de baixo: só " + gcFmt(r.folgaFrente) + "." });
+    if (r.folgaFrente !== null && r.folgaFrente < 0) warnings.push({ level: "err", text: "A lateral da gaveta " + r.n + " pega na frente da gaveta " + (r.n - 1) + " (invade " + gcFmt(-r.folgaFrente) + ")." });
+    else if (r.folgaFrente !== null && r.folgaFrente < 2) warnings.push({ level: "warn", text: "Espaço apertado entre a lateral da gaveta " + r.n + " e a frente da de baixo: só " + gcFmt(r.folgaFrente) + "." });
     if (r.n > 1 && r.calco < 0) warnings.push({ level: "err", text: "Sem espaço pro calço entre a gaveta " + (r.n - 1) + " e a " + r.n + ": a próxima corrediça ficaria " + gcFmt(-r.calco) + " abaixo do topo da lateral." });
-    if (r.boxBottom < 0) warnings.push({ level: "err", text: "A caixa da gaveta " + r.n + " fica abaixo da base interna do móvel." });
-    if (vao > 0 && r.boxTop > vao + 0.5) warnings.push({ level: "err", text: "A caixa da gaveta " + r.n + " passa do vão em " + gcFmt(r.boxTop - vao) + "." });
-    if (vao > 0 && r.slideCenter > vao) warnings.push({ level: "err", text: "O centro da corrediça da gaveta " + r.n + " fica acima do vão." });
+    if (r.boxBottom < 0) warnings.push({ level: "err", text: "A lateral da gaveta " + r.n + " fica abaixo da base interna do móvel." });
+    if (vao > 0 && r.boxTop > vao + 0.5) warnings.push({ level: "err", text: "A lateral da gaveta " + r.n + " passa da altura interna do móvel em " + gcFmt(r.boxTop - vao) + "." });
+    if (vao > 0 && r.slideCenter > vao) warnings.push({ level: "err", text: "O centro da corrediça da gaveta " + r.n + " fica acima da altura interna do móvel." });
   });
   const calcos = rows.slice(1).map(r => r.calco);
   const umCalcoSo = calcos.length > 1 && calcos.every(c => Math.abs(c - calcos[0]) < 0.05);
@@ -1623,7 +1623,7 @@ function gcDrawing(cfg, res) {
   const total = Math.max(cfg.vao, res.somaFrentes, 1);
   const y = mm => top + (H - top - bot) * (1 - mm / total);
   const xF = pad + 54, wF = 62, xB = xF + wF + 16, wB = 96;
-  let s = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;max-width:340px;display:block;margin:4px auto" role="img" aria-label="Desenho do vão com as gavetas e os furos das corrediças">`;
+  let s = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;max-width:340px;display:block;margin:4px auto" role="img" aria-label="Desenho da altura interna do móvel com as gavetas e os furos das corrediças">`;
   s += `<rect x="${xF - 8}" y="${y(cfg.vao)}" width="${wF + wB + 32}" height="${y(0) - y(cfg.vao)}" fill="#f4faf4" stroke="#2f7d32" stroke-width="2" rx="4"/>`;
   res.rows.forEach((r, i) => {
     const cor = CP_COLORS[i % CP_COLORS.length];
@@ -1635,12 +1635,12 @@ function gcDrawing(cfg, res) {
     s += `<text x="${xB + wB + 12}" y="${y(r.slideCenter) + 4}" font-size="12" font-weight="700" fill="#b42318">${gcFmt(r.slideCenter, gc.unit)}</text>`;
   });
   s += `<text x="${xF + wF / 2}" y="${H - 4}" font-size="11" fill="#64756a" text-anchor="middle">frente</text>`;
-  s += `<text x="${xB + wB / 2}" y="${H - 4}" font-size="11" fill="#64756a" text-anchor="middle">caixa</text>`;
-  s += `<text x="${xF - 8}" y="${Math.max(10, y(cfg.vao) - 4)}" font-size="11" font-weight="700" fill="#2f7d32">vão ${gcFmt(cfg.vao, gc.unit)}</text>`;
+  s += `<text x="${xB + wB / 2}" y="${H - 4}" font-size="11" fill="#64756a" text-anchor="middle">lateral da gaveta</text>`;
+  s += `<text x="${xF - 8}" y="${Math.max(10, y(cfg.vao) - 4)}" font-size="11" font-weight="700" fill="#2f7d32">móvel ${gcFmt(cfg.vao, gc.unit)}</text>`;
   return s + "</svg>";
 }
 function gcResultHTML() {
-  if (!gcReady()) return `<div class="card"><p class="meta" style="margin:0">Preencha o vão, a frente e a caixa — o resultado sai na hora, de baixo pra cima (gaveta 1 é a de baixo).</p></div>`;
+  if (!gcReady()) return `<div class="card"><p class="meta" style="margin:0">Preencha a altura interna do móvel, a frente e a lateral da gaveta — o resultado sai na hora, de baixo pra cima (gaveta 1 é a de baixo).</p></div>`;
   const cfg = gcConfig(), res = gcCalc(cfg);
   const big = (label, mm, sub) => `<div class="item"><div class="grow"><div class="title">${label}</div>${sub ? `<div class="meta">${sub}</div>` : ""}</div><div class="qtybox"><div class="qtybig">${gcFmt(mm, gc.unit)}</div></div></div>`;
   let body = "";
@@ -1669,8 +1669,8 @@ function gcResultHTML() {
 function gcCopyText() {
   const cfg = gcConfig(), res = gcCalc(cfg);
   const lines = ["Gabarito de Corrediças" + (gc.name ? " — " + gc.name : ""),
-    "Vão " + gcFmt(cfg.vao, gc.unit) + " · " + cfg.fronts.length + " gaveta(s) · frente " + cfg.fronts.map(f => gcFmt(f, gc.unit)).join("/") +
-    " · folga " + gcFmt(cfg.gap, gc.unit) + " · caixa " + gcFmt(cfg.boxH, gc.unit)];
+    "Altura interna do móvel " + gcFmt(cfg.vao, gc.unit) + " · " + cfg.fronts.length + " gaveta(s) · frente " + cfg.fronts.map(f => gcFmt(f, gc.unit)).join("/") +
+    " · folga " + gcFmt(cfg.gap, gc.unit) + " · lateral da gaveta " + gcFmt(cfg.boxH, gc.unit)];
   if (gc.mode === "furo") res.rows.forEach(r => lines.push("Gaveta " + r.n + ": furo a " + gcFmt(r.slideCenter, gc.unit) + " da base" + (r.holeGap === null ? "" : " (+" + gcFmt(r.holeGap, gc.unit) + " do anterior)")));
   else res.rows.forEach(r => lines.push(r.n === 1 ? "Apoio da 1ª: " + gcFmt(r.calco, gc.unit) : "Calço " + (r.n - 1) + "→" + r.n + ": " + gcFmt(r.calco, gc.unit)));
   res.warnings.forEach(w => lines.push((w.level === "err" ? "⛔ " : "⚠️ ") + w.text));
@@ -1683,7 +1683,7 @@ async function gcCopy() {
 }
 function gcSaved() { return (db.settings && db.settings.slideJigs) || []; }
 function gcSave() {
-  if (!gcReady()) return toast("Preencha vão, frente e caixa antes de salvar");
+  if (!gcReady()) return toast("Preencha altura interna do móvel, frente e lateral da gaveta antes de salvar");
   let name = (gc.name || "").trim();
   if (!name) {
     const svc = db.services.find(s => s.id === gc.serviceId);
@@ -1722,13 +1722,13 @@ function vGabarito() {
       const svc = db.services.find(s => s.id === p.serviceId);
       return `<div class="item tapcard" title="Toque para abrir" onclick="gcLoad('${p.id}')"><div class="grow">
         <div class="title">${esc(p.name)} <span class="pencil">✎</span></div>
-        <div class="meta">${svc ? esc(cpServiceLabel(svc)) + " · " : ""}vão ${esc(p.vao)} mm · ${esc(p.qty)} gaveta(s)${p.updatedBy ? " · por " + esc(p.updatedBy) : ""}</div></div>
+        <div class="meta">${svc ? esc(cpServiceLabel(svc)) + " · " : ""}móvel ${esc(p.vao)} mm · ${esc(p.qty)} gaveta(s)${p.updatedBy ? " · por " + esc(p.updatedBy) : ""}</div></div>
         <button class="btn danger small noflex" onclick="event.stopPropagation();gcDelete('${p.id}')">Excluir</button></div>`;
     }).join("")}</div>` : ""}
     <h2 class="sec">${gc.id ? "Editar gabarito" : "Novo gabarito"}</h2>
     <div class="card">
       <div class="grid2">
-        <div><label>Altura interna do vão (mm)</label><input inputmode="decimal" value="${esc(gc.vao)}" placeholder="Ex.: 717" oninput="gcSet('vao',this.value)"></div>
+        <div><label>Altura interna do móvel (mm)</label><input inputmode="decimal" value="${esc(gc.vao)}" placeholder="Ex.: 717" oninput="gcSet('vao',this.value)"></div>
         <div><label>Quantidade de gavetas</label><div class="row"><button class="qtybtn" onclick="gcQty(-1)">−</button><input inputmode="numeric" style="text-align:center;font-weight:800" value="${qty}" onchange="gc.qty=this.value;gcRemember();render(true)"><button class="qtybtn" onclick="gcQty(1)">+</button></div></div>
       </div>
       <label>Altura das frentes</label>
@@ -1738,11 +1738,11 @@ function vGabarito() {
         : Array.from({ length: qty }, (_, i) => `<label>Frente da gaveta ${i + 1}${i === 0 ? " (de baixo)" : i === qty - 1 ? " (de cima)" : ""} (mm)</label><input inputmode="decimal" value="${esc(gc.fronts[i] ?? "")}" placeholder="Ex.: 177" oninput="gcFrontSet(${i},this.value)">`).join("")}
       <div class="grid2">
         <div><label>Folga entre frentes (mm)</label><input inputmode="decimal" value="${esc(gc.gap)}" oninput="gcSet('gap',this.value)"></div>
-        <div><label>Altura da caixa / lateral (mm)</label><input inputmode="decimal" value="${esc(gc.boxH)}" placeholder="Ex.: 150" oninput="gcSet('boxH',this.value)"></div>
+        <div><label>Altura da lateral da gaveta (mm)</label><input inputmode="decimal" value="${esc(gc.boxH)}" placeholder="Ex.: 150" oninput="gcSet('boxH',this.value)"></div>
       </div>
-      <label>Caixa em relação à frente</label>
+      <label>Lateral da gaveta em relação à frente</label>
       <div class="row">${seg(gc.pos, "alinhada", "Base alinhada", "gcPos")}${seg(gc.pos, "centrada", "Centrada", "gcPos")}${seg(gc.pos, "livre", "Medida livre", "gcPos")}</div>
-      ${gc.pos === "livre" ? `<label>Base da caixa acima da base da frente (mm)</label><input inputmode="decimal" value="${esc(gc.offset)}" oninput="gcSet('offset',this.value)">` : ""}
+      ${gc.pos === "livre" ? `<label>Base da lateral da gaveta acima da base da frente (mm)</label><input inputmode="decimal" value="${esc(gc.offset)}" oninput="gcSet('offset',this.value)">` : ""}
       <label>Centro da corrediça da base da gaveta (mm)</label>
       <input inputmode="decimal" value="${esc(gc.center)}" oninput="gcSet('center',this.value)">
       <p class="meta">Padrão de vocês: 32 mm (1 cm de folga embaixo da corrediça).</p>
