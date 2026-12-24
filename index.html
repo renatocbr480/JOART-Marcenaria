@@ -535,7 +535,7 @@ function pilotAssemble(docs) { // docs: {chave: {json}} -> db ou null se incompl
 }
 /*PILOT-LOGIC-END*/
 const pilotOn = () => localStorage.getItem("joart-sync-mode") === "firestore";
-let fsUnsub = null, fsBase = null, fsBusy = false, fsStarted = false;
+let fsUnsub = null, fsBase = null, fsBusy = false, fsStarted = false, fsWriteAgain = false;
 function fsCol() {
   if (!hasFirebase || !firebase.firestore) throw new Error("Firestore não carregou neste aparelho.");
   return firebase.firestore().collection("joartMarcenaria");
@@ -543,8 +543,9 @@ function fsCol() {
 function pilotDocData(key, value) {
   return { json: JSON.stringify(value ?? (key === "settings" ? {} : [])), updatedAt: new Date().toISOString(), updatedBy: user ? (user.email || "") : "" };
 }
-async function pilotWrite() {
-  if (!pilotOn() || !db || fsBusy) return;
+async function pilotWrite(showSaved) {
+  if (!pilotOn() || !db) return;
+  if (fsBusy) { fsWriteAgain = fsWriteAgain || !!showSaved; return; } // alteração durante a escrita entra na próxima rodada
   fsBusy = true;
   try {
     const col = fsCol();
@@ -562,11 +563,13 @@ async function pilotWrite() {
     });
     fsBase = cloneDb(result);
     if (!sameJSON(db, result)) { db = result; normalize(); cacheSave(); if (!sheetStack.length) render(true); }
+    // Indicador discreto do tempo real; o espelho no Drive roda em silêncio.
+    if (showSaved) savebar("Salvo ⚡", "ok");
   } catch (e) {
     // Falha visível, sem perder nada: Drive continua como espelho e tentamos de novo.
     savebar("Piloto Firestore não sincronizou agora (" + (e.code || e.message) + ") — dados guardados neste aparelho e no Drive.", "err");
     setTimeout(() => { if (pilotOn()) pilotWrite(); }, 15000);
-  } finally { fsBusy = false; }
+  } finally { fsBusy = false; if (fsWriteAgain) { const again = fsWriteAgain; fsWriteAgain = false; pilotWrite(again); } }
 }
 async function pilotStart() {
   if (!pilotOn() || fsStarted || !db || !user) return;
@@ -636,9 +639,13 @@ async function togglePilot() {
 }
 async function saveNow() {
   clearTimeout(saveTimer); saveTimer = null;
-  if (!tokenValid()) { dirtyLocal = true; setPending(true); cacheSave(); showReconnect(true); trySilentRenew(); savebar("Alterações guardadas neste aparelho — reconecte ao Drive para sincronizar.", "err"); return; }
+  // Piloto ligado: o Drive é só espelho/reserva em segundo plano, sem faixa
+  // a cada alteração — o indicador visível é o "Salvo ⚡" do tempo real.
+  // Erro de verdade continua aparecendo, com o motivo.
+  const pilot = pilotOn();
+  if (!tokenValid()) { dirtyLocal = true; setPending(true); cacheSave(); showReconnect(true); trySilentRenew(); savebar(pilot ? "Espelho no Drive pausado — reconecte ao Drive para ele voltar a receber a cópia." : "Alterações guardadas neste aparelho — reconecte ao Drive para sincronizar.", "err"); return; }
   if (saving) { dirtyWhileSaving = true; return; }
-  saving = true; savebar("Salvando no Drive…");
+  saving = true; if (!pilot) savebar("Salvando no Drive…");
   try {
     let merged = false, conflicts = 0, sent = false;
     for (let attempt = 0; attempt < 3 && !sent; attempt++) {
@@ -666,22 +673,22 @@ async function saveNow() {
       if (changedDuring) { clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 900); }
       if (merged) {
         const msg = conflicts
-          ? "Juntei suas alterações com as de outra pessoa e salvei tudo no Drive ✓ Em " + conflicts + " registro(s) alterado(s) dos dois lados, ficou a versão mais recente — confira."
-          : "Juntei suas alterações com as de outra pessoa e salvei tudo no Drive ✓";
+          ? "Juntei suas alterações com as de outra pessoa e salvei tudo" + (pilot ? " ⚡" : " no Drive") + " ✓ Em " + conflicts + " registro(s) alterado(s) dos dois lados, ficou a versão mais recente — confira."
+          : "Juntei suas alterações com as de outra pessoa e salvei tudo" + (pilot ? " ⚡" : " no Drive") + " ✓";
         savebar(msg, "ok"); toast(msg);
-      } else savebar("Salvo no Drive ✓", "ok");
+      } else if (!pilot) savebar("Salvo no Drive ✓", "ok");
     }
     if (!sent) {
       /* O Drive mudou de novo durante a mesclagem: mantém tudo pendente aqui
          e tenta de novo em seguida, sem perder nada. */
       dirtyLocal = true; setPending(true); cacheSave();
-      savebar("Outra pessoa está alterando os dados agora — suas alterações estão guardadas neste aparelho e serão enviadas em seguida.", "err");
+      savebar(pilot ? "Espelho no Drive aguardando — outra pessoa está alterando os dados agora; a cópia sobe em seguida." : "Outra pessoa está alterando os dados agora — suas alterações estão guardadas neste aparelho e serão enviadas em seguida.", "err");
       clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 5000);
     }
-  } catch (e) { dirtyLocal = true; setPending(true); cacheSave(); showReconnect(true); savebar("Sem sincronizar agora — alterações guardadas neste aparelho e enviadas quando a conexão voltar.", "err"); }
+  } catch (e) { dirtyLocal = true; setPending(true); cacheSave(); showReconnect(true); savebar(pilot ? "Espelho no Drive não subiu agora — a cópia é enviada quando a conexão voltar." : "Sem sincronizar agora — alterações guardadas neste aparelho e enviadas quando a conexão voltar.", "err"); }
   finally { saving = false; if (dirtyWhileSaving) { dirtyWhileSaving = false; scheduleSave(); } }
 }
-function scheduleSave() { dirtyLocal = true; setPending(true); cacheSave(); clearTimeout(saveTimer); saveTimer = setTimeout(async () => { if (pilotOn()) await pilotWrite(); saveNow(); }, 900); }
+function scheduleSave() { dirtyLocal = true; setPending(true); cacheSave(); clearTimeout(saveTimer); saveTimer = setTimeout(async () => { if (pilotOn()) await pilotWrite(true); saveNow(); }, 900); }
 function changed() { render(true); scheduleSave(); }
 
 /* ---------- Sincronização automática entre aparelhos ---------- */
