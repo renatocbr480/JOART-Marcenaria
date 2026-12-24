@@ -45,6 +45,11 @@ nav.bottom button.on{color:var(--green);background:#e7f2e7}
 nav.bottom .ic{display:block;font-size:20px;line-height:1.15}
 #savebar{position:fixed;top:0;left:0;right:0;text-align:center;font-size:13px;font-weight:700;padding:7px;background:#fff8e1;color:var(--amber);z-index:30;border-bottom:1px solid var(--line)}
 #savebar.ok{background:#e7f2e7;color:var(--dark)}#savebar.err{background:#fdecea;color:var(--red)}
+#conn-dot{width:11px;height:11px;border-radius:50%;flex:none;background:#b9c6bb;box-shadow:0 0 0 3px #00000008}
+#conn-dot.on{background:#2fbf4f;animation:connPulse 2.2s ease-in-out infinite}
+#conn-dot.wait{background:#f2b705;animation:connPulse 1s ease-in-out infinite}
+#conn-dot.err{background:#e5484d}
+@keyframes connPulse{0%,100%{box-shadow:0 0 0 0 #2fbf4f55}50%{box-shadow:0 0 0 6px #2fbf4f00}}
 #reconnect-bar{display:flex;gap:10px;align-items:center;background:#fff8e1;border:1.5px solid #f2d492;color:#7a5200;border-radius:14px;padding:10px 12px;margin:0 0 12px;font-size:14px;font-weight:650}
 #reconnect-bar button{flex:none;width:auto;padding:9px 14px}
 .modal{position:fixed;inset:0;background:#0008;z-index:40;display:flex;align-items:flex-end;justify-content:center}
@@ -125,6 +130,7 @@ h2.sec{font-size:18px;margin:22px 0 4px}
   <header class="top">
     <img id="hdr-logo" alt="">
     <div class="grow"><h1>JOART Marcenaria</h1><div class="sub" id="hdr-user"></div></div>
+    <span id="conn-dot" class="hidden" title="Conexão"></span>
     <img id="hdr-avatar" class="avatar hidden" alt="">
   </header>
   <div id="reconnect-bar" class="hidden"><span class="grow">Você está vendo os dados salvos neste aparelho. Toque para reconectar ao Drive e sincronizar.</span><button class="btn small" onclick="signIn()">Reconectar</button></div>
@@ -199,10 +205,22 @@ function cacheSave() {
 }
 function setPending(v) { pendingSync = v; if (v) localStorage.setItem("joart-pending", "1"); else localStorage.removeItem("joart-pending"); }
 function showReconnect(show) { const b = $("#reconnect-bar"); if (b) b.classList.toggle("hidden", !show); }
+/* Bolinha discreta de conexão no topo (pedido do Renato em 24/12/2026:
+       nada de faixa grande de "conectado" ao entrar). Verde pulsando =
+       tempo real ligado; amarela = conectando; vermelha = erro de verdade
+       (a faixa de erro continua aparecendo com o motivo); cinza = tempo
+       real desligado neste aparelho. */
+function connDot(state, title) {
+  const d = $("#conn-dot"); if (!d) return;
+  d.className = state || "";
+  d.title = title || "Conexão";
+}
 function showApp() {
   $("#login-view").classList.add("hidden"); $("#app-view").classList.remove("hidden"); $("#bottom-nav").classList.remove("hidden");
   $("#hdr-user").textContent = user.displayName || user.email;
   if (user.photoURL) { $("#hdr-avatar").src = user.photoURL; $("#hdr-avatar").classList.remove("hidden"); }
+  if (isTeam()) connDot(pilotOn() ? (fsStarted ? "on" : "wait") : "", pilotOn() ? "Tempo real" : "Tempo real desligado neste aparelho");
+  else connDot("", "Sincronização pelo Drive");
 }
 
 /* ---------- Login Google + token do Drive ---------- */
@@ -595,8 +613,7 @@ async function pilotStart() {
       const counts = check.exists ? check.data().counts : null;
       const mine = pilotCounts(db);
       const ok = counts && PILOT_KEYS.every(k => counts[k] === mine[k]);
-      toast(ok ? "Sincronização em tempo real ligada ⚡ Dados enviados e conferidos (" + mine.stock + " itens, " + mine.services + " serviços, " + mine.clients + " clientes)."
-               : "Sincronização em tempo real ligada, mas a conferência de contagens não bateu — avise o Renato antes de confiar.");
+      if (!ok) toast("A conferência de contagens do tempo real não bateu — avise o Renato antes de confiar.");
     } else {
       /* Primeira abertura neste aparelho (ex.: pai/Jhonatan já no padrão novo):
          db acabou de vir do Drive e o Firestore pode estar mais novo ou mais
@@ -609,8 +626,8 @@ async function pilotStart() {
       if (!sameJSON(db, merged)) { db = merged; normalize(); cacheSave(); if (!sheetStack.length) render(true); }
       if (!sameJSON(merged, remote)) await pilotWrite();
       if (!sameJSON(merged, baseDb)) saveNow(); // espelho do Drive em dia, em silêncio
-      toast("Sincronização em tempo real ligada ⚡");
     }
+    connDot("on", "Tempo real ligado ⚡");
     fsUnsub = col.onSnapshot(s2 => {
       if (s2.metadata.hasPendingWrites) return; // eco da própria escrita
       const d2 = {};
@@ -622,19 +639,20 @@ async function pilotStart() {
       if (!sameJSON(db, merged2)) {
         db = merged2; normalize(); cacheSave();
         if (!sheetStack.length && !isEditingNow()) render(true);
-        toast("Atualização recebida em tempo real ⚡");
         if (!sameJSON(db, baseDb)) saveNow(); // mantém o espelho do Drive em dia
       }
       if (!sameJSON(merged2, remote2)) pilotWrite();
-    }, e => savebar("Tempo real perdeu a conexão (" + (e.code || e.message) + ") — Drive continua valendo.", "err"));
+    }, e => { connDot("err", "Tempo real sem conexão"); savebar("Tempo real perdeu a conexão (" + (e.code || e.message) + ") — Drive continua valendo.", "err"); });
   } catch (e) {
     fsStarted = false;
+    connDot("err", "Tempo real não ligou");
     savebar("Não consegui ligar a sincronização em tempo real (" + (e.code || e.message) + ") — o Drive continua valendo; avise o Renato.", "err");
   }
 }
 function pilotStop() {
   if (fsUnsub) { fsUnsub(); fsUnsub = null; }
   fsStarted = false; fsBase = null;
+  connDot("", "Tempo real desligado neste aparelho");
 }
 async function togglePilot() {
   if (!isTeam()) return;
@@ -730,17 +748,17 @@ async function checkRemoteUpdates() {
       baseDb = cloneDb(remoteDrive); loadedModified = meta.modifiedTime; remoteUpdatePending = null;
       if (!sameJSON(db, merged)) {
         db = merged; normalize(); cacheSave(); render(true);
-        toast("Atualização recebida ⚡");
         await pilotWrite();
         if (!sameJSON(db, baseDb)) saveNow();
       }
       return;
     }
-    if (await loadData(true)) { render(true); savebar("Dados atualizados ✓", "ok"); }
+    if (await loadData(true)) render(true);
   } catch (e) { /* sem rede/token: tenta de novo no próximo ciclo */ }
   finally { checkingRemote = false; }
 }
-window.addEventListener("online", async () => { if (!tokenValid()) await trySilentRenew(); if (pendingSync && tokenValid() && db && fileId) saveNow(); else checkRemoteUpdates(); if (tokenValid()) uploadPendingAttachments(); });
+window.addEventListener("offline", () => connDot("err", "Sem internet"));
+window.addEventListener("online", async () => { if (isTeam() && pilotOn()) connDot(fsStarted ? "on" : "wait", "Tempo real"); if (!tokenValid()) await trySilentRenew(); if (pendingSync && tokenValid() && db && fileId) saveNow(); else checkRemoteUpdates(); if (tokenValid()) uploadPendingAttachments(); });
 function startSyncPolling() {
   if (syncTimer) return;
   syncTimer = setInterval(checkRemoteUpdates, 15000);
@@ -754,7 +772,8 @@ function applyPendingRemoteUpdate() {
 
 async function startApp() {
   const hadCache = !!db, prevFileId = fileId, prevLoadedModified = loadedModified;
-  savebar(hadCache ? (pilotOn() ? "Sincronizando ⚡" : "Sincronizando com o Drive…") : "Procurando a pasta “JOART Marcenaria” no Drive…");
+  if (!hadCache) savebar("Procurando a pasta “JOART Marcenaria” no Drive…");
+  if (isTeam() && pilotOn() && !fsStarted) connDot("wait", "Conectando ao tempo real…");
   try {
     const result = await findFolderAndFile();
     if (result === "no-access") {
@@ -770,7 +789,6 @@ async function startApp() {
       db = null; baseDb = null; dirtyLocal = false; setPending(false); localStorage.removeItem("joart-cache");
       sheetStack = []; renderSheet();
       await loadData();
-      toast("Conectei à pasta compartilhada da marcenaria ✓");
     } else {
       /* Mesmo arquivo: mantém a versão que este aparelho conhecia, para o
          salvamento perceber se outra pessoa alterou o Drive nesse meio-tempo
@@ -3047,8 +3065,8 @@ document.querySelectorAll("#bottom-nav button").forEach(b => b.onclick = () => {
     } else if (c && c.db && c.user) {
       db = c.db; baseDb = c.baseDb || null; folderId = c.folderId; fileId = c.fileId; folderLink = c.folderLink || ""; folderOwnerEmail = c.folderOwnerEmail || ""; loadedModified = c.loadedModified;
       user = c.user; normalize(); showApp(); render(); startSyncPolling();
-      if (!navigator.onLine) { showReconnect(true); savebar("Sem internet — mostrando os dados salvos neste aparelho.", "err"); }
-      else if (tokenValid()) savebar("Sincronizando com o Drive…"); else showReconnect(true);
+      if (!navigator.onLine) { showReconnect(true); connDot("err", "Sem internet"); }
+      else if (!tokenValid()) showReconnect(true);
     }
   } catch (e) {}
 })();
