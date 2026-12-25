@@ -1,10 +1,10 @@
-/* JOART Marcenaria — casca do aplicativo guardada no aparelho (offline).
+/* JOART Genuss — casca do aplicativo guardada no aparelho (offline).
    Os dados já ficam em cache no aparelho; aqui guardamos a página e os
    scripts para o aplicativo abrir mesmo sem internet.
    Atualização: navegação é network-first (versão nova entra assim que há
    internet) com fallback para a cópia guardada; caches antigos são limpos. */
 "use strict";
-const VERSION = "joart-marcenaria-v18";
+const VERSION = "joart-marcenaria-v19";
 const SHELL = ["./", "./index.html", "./icon.svg", "./manifest.webmanifest"];
 
 self.addEventListener("install", (event) => {
