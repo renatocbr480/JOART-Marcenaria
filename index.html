@@ -87,6 +87,23 @@ h2.sec{font-size:18px;margin:22px 0 4px}
 .cp-check{display:flex;align-items:center;gap:9px;font-size:14px;color:var(--ink);margin-top:12px}
 .cp-check input{width:20px;height:20px;flex:none;accent-color:var(--green)}
 .pur-item-grid{display:grid;grid-template-columns:64px 1fr 1fr 1fr;gap:8px}
+
+/* Plano de Corte: peça em uma linha só, nome no ✏️ e girar no ⟳ */
+.cp-pieces-head,.cp-piece-line{display:grid;grid-template-columns:42px minmax(0,1fr) 14px minmax(0,1fr) 56px 42px 38px;gap:6px;align-items:center}
+.cp-pieces-head{font-size:11px;font-weight:700;color:var(--muted);text-align:center;padding:2px 11px 0}
+.cp-piece.cp-line-card{padding:10px;margin:8px 0}
+.cp-piece-line input{padding:10px 4px;text-align:center;font-size:17px;min-width:0}
+.cp-line-x{text-align:center;color:var(--muted);font-weight:800}
+.cp-iconbtn{height:44px;border:0;border-radius:11px;background:#e7f2e7;font-size:17px;line-height:1;padding:0;color:var(--dark)}
+.cp-iconbtn.named,.cp-iconbtn.on{background:var(--green);color:#fff}
+.cp-iconbtn.spin{background:#eef1ee;color:var(--muted);font-weight:800}
+.cp-iconbtn.spin.on{background:var(--green);color:#fff}
+.cp-iconbtn.del{background:#fdecea;color:var(--red);font-weight:800}
+.cp-pname{font-size:12px;color:var(--muted);margin:6px 2px 0 48px}
+.cp-pname b{color:var(--dark)}
+.cp-nameedit{margin-top:8px}
+.cp-nameedit input{border-color:var(--green)}
+@media (max-width:380px){.cp-pieces-head,.cp-piece-line{grid-template-columns:38px minmax(0,1fr) 10px minmax(0,1fr) 50px 38px 34px;gap:4px}.cp-piece-line input{font-size:16px}.cp-pname{margin-left:42px}}
 .cp-alert{background:#fdecea;color:var(--red);border-radius:12px;padding:11px 12px;margin-top:12px;font-size:14px}
 .cp-sheet{margin:14px 0}.cp-sheet-title{font-weight:750;margin:0 0 6px;color:var(--dark)}
 .use-bar{height:8px;border-radius:99px;background:#e7f2e7;overflow:hidden;margin:8px 0 2px}
@@ -1996,6 +2013,46 @@ function cpSet(field, value) { cp[field] = value; cp.resultStale = !!cp.result; 
 function cpPieceSet(i, field, value) { if (cp.pieces[i]) cp.pieces[i][field] = value; cp.resultStale = !!cp.result; }
 function cpAddPiece() { cp.pieces.push(cpBlankPiece()); cp.resultStale = !!cp.result; render(true); }
 function cpRemovePiece(i) { cp.pieces.splice(i, 1); if (!cp.pieces.length) cp.pieces.push(cpBlankPiece()); cp.resultStale = !!cp.result; render(true); }
+/* Nome da peça escondido no ✏️: abre/fecha só na tela, sem renderizar,
+   pra não perder o foco nem o teclado de quem está preenchendo. */
+function cpRefreshPieceName(card, i) {
+  const name = ((cp.pieces[i] && cp.pieces[i].name) || "").trim();
+  const tag = card.querySelector(".cp-pname"), btn = card.querySelector(".cp-name-btn");
+  if (tag) { tag.style.display = name ? "" : "none"; const b = tag.querySelector("b"); if (b) b.textContent = name; }
+  if (btn) btn.classList.toggle("named", !!name);
+}
+function cpClosePieceName(card, i) {
+  const edit = card.querySelector(".cp-nameedit"), btn = card.querySelector(".cp-name-btn");
+  if (edit) edit.style.display = "none";
+  if (btn) btn.setAttribute("aria-expanded", "false");
+  cpRefreshPieceName(card, i);
+}
+function cpTogglePieceName(i, btn) {
+  const card = btn.closest(".cp-line-card"); if (!card) return;
+  const edit = card.querySelector(".cp-nameedit");
+  const open = edit && edit.style.display !== "none";
+  document.querySelectorAll(".cp-line-card").forEach((c, j) => { if (c !== card) cpClosePieceName(c, j); });
+  if (open) { cpClosePieceName(card, i); return; }
+  if (edit) { edit.style.display = ""; const inp = edit.querySelector("input"); if (inp) inp.focus(); }
+  btn.setAttribute("aria-expanded", "true");
+}
+function cpPieceNameInput(inp, i) {
+  cpPieceSet(i, "name", inp.value);
+  const card = inp.closest(".cp-line-card"); if (card) cpRefreshPieceName(card, i);
+}
+function cpPieceNameBlur(inp, i, ev) {
+  /* Tocando no ✏️, quem fecha é o clique dele; fechar aqui também
+     faria o clique reabrir na mesma hora. */
+  if (ev && ev.relatedTarget && ev.relatedTarget.classList && ev.relatedTarget.classList.contains("cp-name-btn")) return;
+  const card = inp.closest(".cp-line-card"); if (card) cpClosePieceName(card, i);
+}
+function cpTogglePieceRotate(i, btn) {
+  if (!cp.pieces[i]) return;
+  const on = cp.pieces[i].canRotate === false;
+  cpPieceSet(i, "canRotate", on);
+  btn.classList.toggle("on", on);
+  btn.setAttribute("aria-pressed", on ? "true" : "false");
+}
 function cpStock(itemId) {
   cp.stockItemId = itemId;
   const item = db.stock.find(x => x.id === itemId);
@@ -2009,7 +2066,7 @@ function cpConfig() {
     sheetW: parseNum(cp.sheetW), sheetH: parseNum(cp.sheetH), sheetQty: Math.max(0, Math.floor(parseNum(cp.sheetQty))),
     kerfMm: parseNum(cp.kerfMm), trimMm: parseNum(cp.trimMm),
     pieces: cp.pieces.map((p, i) => ({
-      name: (p.name || "").trim() || ("Peça " + (i + 1)),
+      name: (p.name || "").trim(),
       w: parseNum(p.w), h: parseNum(p.h), qty: Math.max(0, Math.floor(parseNum(p.qty))),
       canRotate: p.canRotate !== false
     })).filter(p => p.w > 0 && p.h > 0 && p.qty > 0)
@@ -2144,6 +2201,11 @@ function cpCalculate() {
 }
 function cpLabelLines(p) {
   const dims = fmtNum(p.w) + " × " + fmtNum(p.h);
+  if (!p.name) {
+    const fs0 = Math.min(8, p.h / 1.35, p.w / Math.max(1, dims.length * 0.56));
+    if (fs0 >= 3.2) return { lines: [dims], fs: fs0 };
+    return { lines: [String(p.pieceIndex + 1)], fs: Math.max(3, Math.min(8, p.h / 1.4, p.w / 1.2)), numbered: true };
+  }
   // fonte em unidades da chapa (cm): tenta nome + medida, senão medida, senão número
   const fit = (text, lines) => Math.min(p.h / (lines * 1.35), p.w / Math.max(1, text.length * 0.56));
   let fs = Math.min(9, fit(Math.max(p.name.length, dims.length) === p.name.length ? p.name : dims, 2));
@@ -2189,9 +2251,9 @@ function cpResultHTML() {
         <div class="stat"><span>Peças encaixadas</span><b>${r.placedCount} de ${r.totalCount}</b></div>
         <div class="stat"><span>Medida da chapa</span><b style="font-size:16px">${fmtNum(r.sheetW)} × ${fmtNum(r.sheetH)} cm</b></div>
       </div>
-      ${r.unplaced.length ? `<div class="cp-alert">⚠️ <b>Não coube:</b> ${r.unplaced.map(u => `${esc(u.name)} (${fmtNum(u.w)} × ${fmtNum(u.h)} cm) × ${u.qty}`).join(" · ")}. Confira a medida, a trava de giro ou aumente a quantidade de chapas.</div>` : `<p class="meta" style="margin-top:10px">✅ Todas as peças couberam.</p>`}
+      ${r.unplaced.length ? `<div class="cp-alert">⚠️ <b>Não coube:</b> ${r.unplaced.map(u => `${u.name ? esc(u.name) + " " : ""}(${fmtNum(u.w)} × ${fmtNum(u.h)} cm) × ${u.qty}`).join(" · ")}. Confira a medida, a trava de giro ou aumente a quantidade de chapas.</div>` : `<p class="meta" style="margin-top:10px">✅ Todas as peças couberam.</p>`}
       ${r.scraps.length ? `<p class="meta" style="margin-top:8px"><b>Sobras reaproveitáveis:</b> ${r.scraps.map(s => `chapa ${s.sheet}: ${fmtNum(s.w)} × ${fmtNum(s.h)} cm`).join(" · ")}</p>` : ""}
-      ${sheets.some(s => s.numbered) ? `<p class="meta" style="margin-top:8px"><b>Legenda dos números:</b> ${cfg.pieces.map((p, i) => `${i + 1} = ${esc(p.name)} (${fmtNum(p.w)} × ${fmtNum(p.h)})`).join(" · ")}</p>` : ""}
+      ${sheets.some(s => s.numbered) ? `<p class="meta" style="margin-top:8px"><b>Legenda dos números:</b> ${cfg.pieces.map((p, i) => `${i + 1} = ${p.name ? esc(p.name) + " " : ""}(${fmtNum(p.w)} × ${fmtNum(p.h)})`).join(" · ")}</p>` : ""}
       <button class="btn" style="margin-top:12px" onclick="shareCutPlan()">📷 Compartilhar foto do plano</button>
     </div>
     ${sheets.map(s => s.html).join("")}
@@ -2234,16 +2296,19 @@ function vCorte() {
       <p class="meta">O desconto de borda tira essa medida de cada lado da chapa, para esquadrejar. Deixe 0 se não for usar.</p>
     </div>
     <h2 class="sec">Peças para cortar</h2>
-    ${cp.pieces.map((p, i) => `<div class="card cp-piece">
-      <div class="row"><input class="grow" value="${esc(p.name)}" placeholder="Nome da peça (ex.: Lateral)" oninput="cpPieceSet(${i},'name',this.value)">
-      <button class="btn danger small noflex" onclick="cpRemovePiece(${i})" aria-label="Remover peça">✕</button></div>
-      <div class="cp-piece-grid">
-        <div><label>Largura (cm)</label><input inputmode="decimal" value="${esc(p.w)}" placeholder="0" oninput="cpPieceSet(${i},'w',this.value)"></div>
-        <div><label>Altura (cm)</label><input inputmode="decimal" value="${esc(p.h)}" placeholder="0" oninput="cpPieceSet(${i},'h',this.value)"></div>
-        <div><label>Qtd.</label><input inputmode="numeric" value="${esc(p.qty)}" oninput="cpPieceSet(${i},'qty',this.value)"></div>
+    <div class="cp-pieces-head"><span></span><span>Largura (cm)</span><span></span><span>Altura (cm)</span><span>Qtd.</span><span>Girar</span><span></span></div>
+    ${cp.pieces.map((p, i) => { const pname = (p.name || "").trim(), spin = p.canRotate !== false; return `<div class="card cp-piece cp-line-card">
+      <div class="cp-piece-line">
+        <button class="cp-iconbtn cp-name-btn${pname ? " named" : ""}" onclick="cpTogglePieceName(${i},this)" onpointerdown="if(event.pointerType==='mouse')event.preventDefault()" title="Nome da peça" aria-label="Nome da peça" aria-expanded="false">✏️</button>
+        <input inputmode="decimal" value="${esc(p.w)}" placeholder="0" aria-label="Largura (cm)" oninput="cpPieceSet(${i},'w',this.value)"><span class="cp-line-x">×</span>
+        <input inputmode="decimal" value="${esc(p.h)}" placeholder="0" aria-label="Altura (cm)" oninput="cpPieceSet(${i},'h',this.value)">
+        <input inputmode="numeric" value="${esc(p.qty)}" aria-label="Qtd." oninput="cpPieceSet(${i},'qty',this.value)">
+        <button class="cp-iconbtn spin${spin ? " on" : ""}" onclick="cpTogglePieceRotate(${i},this)" title="Pode girar a peça (sem trava do veio)" aria-label="Pode girar a peça (sem trava do veio)" aria-pressed="${spin}">⟳</button>
+        <button class="cp-iconbtn del" onclick="cpRemovePiece(${i})" aria-label="Remover peça">✕</button>
       </div>
-      <label class="cp-check"><input type="checkbox" ${p.canRotate !== false ? "checked" : ""} onchange="cpPieceSet(${i},'canRotate',this.checked)"> Pode girar a peça (sem trava do veio)</label>
-    </div>`).join("")}
+      <div class="cp-pname"${pname ? "" : ' style="display:none"'}>🏷️ <b>${esc(pname)}</b></div>
+      <div class="cp-nameedit" style="display:none"><input value="${esc(p.name)}" placeholder="Nome da peça (ex.: Lateral)" aria-label="Nome da peça" oninput="cpPieceNameInput(this,${i})" onblur="cpPieceNameBlur(this,${i},event)" onkeydown="if(event.key==='Enter')this.blur()"></div>
+    </div>`; }).join("")}
     <button class="btn sec" onclick="cpAddPiece()">+ Adicionar peça</button>
     <button class="btn" style="margin-top:10px" onclick="cpCalculate()">Calcular plano de corte</button>
     <div class="row" style="margin-top:10px">
@@ -2271,7 +2336,7 @@ function cpLoad(id) {
   const p = (db.cutPlans || []).find(x => x.id === id); if (!p) return;
   cp = { id: p.id, name: p.name || "", serviceId: p.serviceId || "", stockItemId: p.stockItemId || "", stockName: p.stockName || "",
     sheetW: p.sheetW, sheetH: p.sheetH, sheetQty: p.sheetQty, kerfMm: p.kerfMm ?? 3, trimMm: p.trimMm ?? 0,
-    pieces: (p.pieces && p.pieces.length ? p.pieces : [cpBlankPiece()]).map(x => ({ ...x })), result: null, resultStale: false };
+    pieces: (p.pieces && p.pieces.length ? p.pieces : [cpBlankPiece()]).map(x => ({ ...x, name: /^Peça \d+$/.test((x.name || "").trim()) ? "" : (x.name || "") })), result: null, resultStale: false };
   cp.result = computeCutPlan(cpConfig());
   render();
 }
@@ -2292,7 +2357,7 @@ async function cutPlanImageBlob() {
     `${r.used} de ${r.available} chapa(s) de ${fmtNum(r.sheetW)} × ${fmtNum(r.sheetH)} cm · aproveitamento ${fmtNum(r.utilization)}%`,
     `Peças: ${r.placedCount} de ${r.totalCount} · corte de ${fmtNum(cfg.kerfMm)} mm${cfg.trimMm ? " · desconto de borda " + fmtNum(cfg.trimMm) + " mm" : ""}`,
     svc ? cpServiceLabel(svc) : "",
-    r.unplaced.length ? "NÃO COUBE: " + r.unplaced.map(u => `${u.name} ${fmtNum(u.w)}×${fmtNum(u.h)} ×${u.qty}`).join(" · ") : "Todas as peças couberam.",
+    r.unplaced.length ? "NÃO COUBE: " + r.unplaced.map(u => `${u.name ? u.name + " " : ""}${fmtNum(u.w)}×${fmtNum(u.h)} ×${u.qty}`).join(" · ") : "Todas as peças couberam.",
     r.scraps.length ? "Sobras: " + r.scraps.map(s => `chapa ${s.sheet} ${fmtNum(s.w)}×${fmtNum(s.h)}`).join(" · ") : ""
   ].filter(Boolean);
   const sheetHpx = CW * (r.sheetH / r.sheetW);
