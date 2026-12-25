@@ -104,6 +104,30 @@ h2.sec{font-size:18px;margin:22px 0 4px}
 .tool-card .tool-badge.ok{background:#e7f2e7;color:var(--dark)}
 .tool-card.tool-wide{grid-column:span 2;flex-direction:row;justify-content:center;padding:14px 10px;text-align:left}
 .tool-card.tool-wide .tw-txt{display:flex;flex-direction:column;gap:2px}
+
+/* Gabarito: preenchimento em coluna única, desenho da medida + ajuda ❓ */
+.gc-row{display:grid;grid-template-columns:104px minmax(0,1fr) 32px;gap:10px;align-items:center;padding:9px 0;border-bottom:1px solid var(--line)}
+.gc-draw{height:72px;background:linear-gradient(180deg,#fbfdfb,#f1f6f1);border-radius:12px;display:flex;align-items:center;justify-content:center}
+.gc-draw svg{width:96px;height:66px}
+.gc-draw .w{fill:#fff;stroke:#b9c4b9;stroke-width:1.4}
+.gc-draw .ws{fill:#eef1ee;stroke:#b9c4b9;stroke-width:1.4}
+.gc-draw .wd{fill:#dde5dd;stroke:#aebbae;stroke-width:1.4}
+.gc-draw .edge{fill:#e8dcc4;stroke:#c9b48a;stroke-width:1.2}
+.gc-draw .inner{fill:#f7faf7;stroke:#c3d0c3;stroke-width:1.2}
+.gc-draw .dash{stroke:#d43d2a;stroke-width:2;stroke-dasharray:4 3;fill:none}
+.gc-draw .dim{stroke:#d43d2a;stroke-width:1.6;fill:none}
+.gc-draw .slide{fill:#c7d3da;stroke:#6d8796;stroke-width:1.3}
+.gc-draw .slide2{fill:#9fb6c2;stroke:#6d8796;stroke-width:1.2}
+.gc-draw .gap{fill:#f6c9c2}
+.gc-row input,.gc-row select{min-width:0}
+.gc-unit{font-size:12px;color:var(--muted);margin-top:4px;font-weight:650}
+.gc-help-btn{width:30px;height:30px;border-radius:50%;border:0;background:#e7f2e7;color:var(--green);font-weight:800;font-size:16px;line-height:1;padding:0}
+.gc-help-btn.on{background:var(--green);color:#fff}
+.gc-help{grid-column:1/-1;background:#f0f8f0;border-radius:12px;padding:10px 12px;font-size:14px;line-height:1.45;color:var(--dark)}
+.gc-seg{display:flex;flex-wrap:wrap;gap:6px}
+.gc-seg .btn{flex:1 1 auto;width:auto;padding:9px 8px;border-radius:11px;font-size:13.5px}
+.gc-fronts label{margin:8px 0 4px}
+@media (max-width:380px){.gc-row{grid-template-columns:86px minmax(0,1fr) 30px;gap:8px}.gc-draw{height:62px}.gc-draw svg{width:80px;height:56px}}
 @media print{body>*{display:none!important}#print-area{display:block!important}}
 #print-area{display:none}
 </style>
@@ -1818,6 +1842,38 @@ function gcDelete(id) {
   if (gc.id === id) { const keep = gc; gcNew(); gc = { ...keep, id: null, name: "", serviceId: "" }; }
   scheduleSave(); render(true); toast("Gabarito excluído");
 }
+
+/* Preenchimento do Gabarito (25/12/2026, prévia aprovada pelo Renato):
+   coluna única, um desenho pequeno por medida — gaveta de verdade em MDF
+   branco de 15 mm, que é o que eles mais usam — com a linha tracejada
+   vermelha na medida daquele campo, e a explicação dentro do ❓, nos
+   termos da marcenaria. Só a tela muda: campos, ids e valores salvos
+   continuam os mesmos. */
+let gcHelpOpen = null;
+function gcHelpToggle(key) { gcHelpOpen = gcHelpOpen === key ? null : key; render(true); }
+function gcDrawSVG(kind) {
+  const d = {
+    vao: `<rect class="w" x="18" y="6" width="58" height="9"/><rect class="edge" x="18" y="13" width="58" height="2"/><rect class="w" x="18" y="57" width="58" height="9"/><rect class="edge" x="18" y="57" width="58" height="2"/><rect class="ws" x="67" y="15" width="9" height="42"/><rect class="inner" x="18" y="15" width="49" height="42"/><line class="dash" x1="88" y1="15" x2="88" y2="57"/><path class="dim" d="M83 20 L88 14 L93 20 M83 52 L88 58 L93 52"/><line class="dim" x1="76" y1="15" x2="93" y2="15"/><line class="dim" x1="76" y1="57" x2="93" y2="57"/>`,
+    qty: `<rect class="ws" x="24" y="3" width="56" height="66"/><rect class="w" x="28" y="6" width="48" height="13"/><rect class="w" x="28" y="22" width="48" height="13"/><rect class="w" x="28" y="38" width="48" height="13"/><rect class="w" x="28" y="54" width="48" height="13"/><rect class="wd" x="46" y="8" width="12" height="2.5"/><rect class="wd" x="46" y="24" width="12" height="2.5"/><rect class="wd" x="46" y="40" width="12" height="2.5"/><rect class="wd" x="46" y="56" width="12" height="2.5"/>`,
+    frente: `<polygon class="ws" points="26,18 34,10 82,10 74,18"/><polygon class="edge" points="74,18 82,10 82,54 74,62"/><rect class="w" x="26" y="18" width="48" height="44"/><rect class="wd" x="44" y="22" width="12" height="3"/><line class="dash" x1="92" y1="18" x2="92" y2="62"/><path class="dim" d="M87 23 L92 17 L97 23 M87 57 L92 63 L97 57"/>`,
+    folga: `<rect class="ws" x="22" y="4" width="58" height="64"/><rect class="w" x="26" y="7" width="50" height="26"/><rect class="gap" x="26" y="33" width="50" height="6"/><rect class="w" x="26" y="39" width="50" height="26"/><rect class="wd" x="45" y="10" width="12" height="3"/><rect class="wd" x="45" y="42" width="12" height="3"/><line class="dash" x1="90" y1="33" x2="90" y2="39"/>`,
+    lateral: `<polygon class="ws" points="34,30 78,18 78,50 34,62"/><polygon class="inner" points="38,32 74,22 74,46 38,56"/><rect class="w" x="14" y="24" width="20" height="42"/><polygon class="edge" points="34,24 38,20 38,60 34,66"/><rect class="slide" x="36" y="54" width="42" height="5"/><line class="dash" x1="90" y1="24" x2="90" y2="56"/><path class="dim" d="M85 29 L90 23 L95 29 M85 51 L90 57 L95 51"/>`,
+    posicao: `<rect class="w" x="14" y="10" width="11" height="52"/><rect class="edge" x="23" y="10" width="2" height="52"/><rect class="ws" x="25" y="30" width="58" height="32"/><rect class="inner" x="29" y="34" width="50" height="24"/><rect class="slide" x="25" y="56" width="58" height="5"/><line class="dash" x1="10" y1="62" x2="92" y2="62"/>`,
+    primeira: `<rect class="w" x="10" y="58" width="76" height="10"/><rect class="edge" x="10" y="58" width="76" height="2"/><rect class="w" x="14" y="16" width="10" height="36"/><rect class="ws" x="24" y="24" width="54" height="28"/><rect class="gap" x="24" y="52" width="54" height="6"/><rect class="slide" x="24" y="46" width="54" height="5"/><line class="dash" x1="92" y1="52" x2="92" y2="58"/>`,
+    centro: `<rect class="ws" x="16" y="12" width="62" height="42"/><rect class="inner" x="20" y="16" width="54" height="34"/><rect class="slide" x="16" y="44" width="62" height="9"/><rect class="slide2" x="20" y="47" width="54" height="3"/><circle cx="28" cy="48.5" r="2" fill="#fff"/><circle cx="50" cy="48.5" r="2" fill="#fff"/><circle cx="70" cy="48.5" r="2" fill="#fff"/><line class="dash" x1="90" y1="48" x2="90" y2="64"/><line class="dim" x1="16" y1="64" x2="95" y2="64"/>`,
+    corredica: `<rect class="slide" x="8" y="26" width="52" height="13"/><rect class="slide2" x="46" y="29" width="42" height="8"/><circle cx="16" cy="32.5" r="2.6" fill="#fff"/><circle cx="32" cy="32.5" r="2.6" fill="#fff"/><circle cx="58" cy="33" r="2.2" fill="#fff"/><circle cx="78" cy="33" r="2.2" fill="#fff"/><line class="dash" x1="8" y1="52" x2="88" y2="52"/><path class="dim" d="M13 47 L7 52 L13 57 M83 47 L89 52 L83 57"/>`,
+    espessura: `<polygon class="ws" points="38,14 62,6 62,58 38,66"/><rect class="w" x="30" y="14" width="9" height="52"/><rect class="edge" x="37" y="14" width="2" height="52"/><line class="dash" x1="30" y1="70" x2="39" y2="70"/><path class="dim" d="M30 67 L30 71 M39 67 L39 71"/>`,
+    recuo: `<rect class="w" x="12" y="6" width="58" height="10"/><rect class="w" x="12" y="56" width="58" height="10"/><rect class="ws" x="61" y="16" width="9" height="40"/><rect class="w" x="24" y="18" width="10" height="36"/><rect class="gap" x="18" y="18" width="6" height="36"/><rect class="ws" x="34" y="30" width="30" height="24"/><rect class="slide" x="34" y="48" width="30" height="5"/><line class="dash" x1="18" y1="66" x2="24" y2="66"/>`
+  };
+  return `<svg viewBox="0 0 104 72" aria-hidden="true">${d[kind] || ""}</svg>`;
+}
+function gcFieldRow(kind, fieldHTML, key, help) {
+  const open = gcHelpOpen === key;
+  return `<div class="gc-row"><div class="gc-draw">${gcDrawSVG(kind)}</div>
+    <div style="min-width:0">${fieldHTML}</div>
+    <button type="button" class="gc-help-btn${open ? " on" : ""}" aria-label="Explicação dessa medida" aria-expanded="${open}" onclick="gcHelpToggle('${key}')">?</button>
+    ${open ? `<div class="gc-help">${help}</div>` : ""}</div>`;
+}
 function vGabarito() {
   const saved = [...gcSaved()].sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
   const services = [...db.services].sort((a, b) => (b.date || "").localeCompare(a.date || ""));
@@ -1834,41 +1890,40 @@ function vGabarito() {
         <button class="btn danger small noflex" onclick="event.stopPropagation();gcDelete('${p.id}')">Excluir</button></div>`;
     }).join("")}</div>` : ""}
     <h2 class="sec">${gc.id ? "Editar gabarito" : "Novo gabarito"}</h2>
-    <div class="card">
-      <div class="grid2">
-        <div><label>Altura interna do móvel (mm)</label><input inputmode="decimal" value="${esc(gc.vao)}" placeholder="Ex.: 717" oninput="gcSet('vao',this.value)"></div>
-        <div><label>Quantidade de gavetas</label><div class="row"><button class="qtybtn" onclick="gcQty(-1)">−</button><input inputmode="numeric" style="text-align:center;font-weight:800" value="${qty}" onchange="gc.qty=this.value;gcRemember();render(true)"><button class="qtybtn" onclick="gcQty(1)">+</button></div></div>
-      </div>
-      <label>Altura das frentes</label>
-      <div class="row">${seg(gc.frontMode, "iguais", "Todas iguais", "gcFrontMode")}${seg(gc.frontMode, "diferentes", "Uma por uma", "gcFrontMode")}</div>
-      ${gc.frontMode === "iguais"
-        ? `<label>Frente de cada gaveta (mm)</label><input inputmode="decimal" value="${esc(gc.frontH)}" placeholder="Ex.: 177" oninput="gcSet('frontH',this.value)">`
-        : Array.from({ length: qty }, (_, i) => `<label>Frente da gaveta ${i + 1}${i === 0 ? " (de baixo)" : i === qty - 1 ? " (de cima)" : ""} (mm)</label><input inputmode="decimal" value="${esc(gc.fronts[i] ?? "")}" placeholder="Ex.: 177" oninput="gcFrontSet(${i},this.value)">`).join("")}
-      <div class="grid2">
-        <div><label>Folga entre frentes (mm)</label><input inputmode="decimal" value="${esc(gc.gap)}" oninput="gcSet('gap',this.value)"></div>
-        <div><label>Altura da lateral da gaveta (mm)</label><input inputmode="decimal" value="${esc(gc.boxH)}" placeholder="Ex.: 150" oninput="gcSet('boxH',this.value)"></div>
-      </div>
-      <label>Lateral da gaveta em relação à frente</label>
-      <div class="row">${seg(gc.pos, "alinhada", "Base alinhada", "gcPos")}${seg(gc.pos, "centrada", "Centrada", "gcPos")}${seg(gc.pos, "livre", "Medida livre", "gcPos")}</div>
-      ${gc.pos === "livre" ? `<label>Base da lateral da gaveta acima da base da frente (mm)</label><input inputmode="decimal" value="${esc(gc.offset)}" oninput="gcSet('offset',this.value)">` : ""}
-      <div class="grid2">
-        <div><label>Folga da primeira gaveta (mm)</label><input inputmode="decimal" value="${esc(gc.firstGap ?? 5)}" oninput="gcSet('firstGap',this.value)"></div>
-        <div><label>Centro da corrediça da base da gaveta (mm)</label><input inputmode="decimal" value="${esc(gc.center)}" oninput="gcSet('center',this.value)"></div>
-      </div>
-      <p class="meta">Padrão de vocês: a lateral da 1ª gaveta sobe 5 mm da base interna do móvel, e o centro da corrediça fica a 32 mm da base da gaveta (1 cm de folga embaixo da corrediça).</p>
+    <div class="card" style="padding-top:6px;padding-bottom:6px">
+      ${gcFieldRow("vao", `<input inputmode="decimal" value="${esc(gc.vao)}" placeholder="Ex.: 717" oninput="gcSet('vao',this.value)"><div class="gc-unit">mm · altura interna do móvel</div>`, "vao",
+        "Meça por dentro da caixa do móvel: da face interna da base até a face interna do topo, onde as frentes vão fechar. É o vão livre pras gavetas.")}
+      ${gcFieldRow("qty", `<div class="row"><button class="qtybtn" onclick="gcQty(-1)">−</button><input inputmode="numeric" style="text-align:center;font-weight:800" value="${qty}" onchange="gc.qty=this.value;gcRemember();render(true)"><button class="qtybtn" onclick="gcQty(1)">+</button></div><div class="gc-unit">quantidade de gavetas</div>`, "qty",
+        "Quantas gavetas vão nesse vão do móvel.")}
+      ${gcFieldRow("frente", `<div class="gc-seg">${seg(gc.frontMode, "iguais", "Todas iguais", "gcFrontMode")}${seg(gc.frontMode, "diferentes", "Uma por uma", "gcFrontMode")}</div>
+        ${gc.frontMode === "iguais"
+          ? `<input inputmode="decimal" style="margin-top:8px" value="${esc(gc.frontH)}" placeholder="Ex.: 177" oninput="gcSet('frontH',this.value)">`
+          : `<div class="gc-fronts">${Array.from({ length: qty }, (_, i) => `<label>Gaveta ${i + 1}${i === 0 ? " (de baixo)" : i === qty - 1 ? " (de cima)" : ""}</label><input inputmode="decimal" value="${esc(gc.fronts[i] ?? "")}" placeholder="Ex.: 177" oninput="gcFrontSet(${i},this.value)">`).join("")}</div>`}
+        <div class="gc-unit">mm · altura das frentes</div>`, "frente",
+        "Altura da frente definitiva de MDF branco de cada gaveta. Se as frentes forem de alturas diferentes, toque em “Uma por uma” e coloque de baixo pra cima: a gaveta 1 é a de baixo.")}
+      ${gcFieldRow("folga", `<input inputmode="decimal" value="${esc(gc.gap)}" oninput="gcSet('gap',this.value)"><div class="gc-unit">mm · folga entre frentes</div>`, "folga",
+        "O espacinho que fica entre uma frente e outra quando fecha. O padrão que a gente usa é 3 mm.")}
+      ${gcFieldRow("lateral", `<input inputmode="decimal" value="${esc(gc.boxH)}" placeholder="Ex.: 150" oninput="gcSet('boxH',this.value)"><div class="gc-unit">mm · altura da lateral da gaveta</div>`, "lateral",
+        "Altura da caixa da gaveta por fora: da base da caixa até o topo da lateral.")}
+      ${gcFieldRow("posicao", `<div class="gc-seg">${seg(gc.pos, "alinhada", "Base alinhada", "gcPos")}${seg(gc.pos, "centrada", "Centrada", "gcPos")}${seg(gc.pos, "livre", "Medida livre", "gcPos")}</div>
+        ${gc.pos === "livre" ? `<input inputmode="decimal" style="margin-top:8px" value="${esc(gc.offset)}" oninput="gcSet('offset',this.value)"><div class="gc-unit">mm · quanto a caixa sobe da base da frente</div>` : ""}
+        <div class="gc-unit">caixa da gaveta em relação à frente</div>`, "posicao",
+        "É a caixa da gaveta em relação à frente da própria gaveta: se vai ficar rente embaixo, se vai deixar no meio da frente da gaveta ou se vai ter uma medida exata pra isso. Base alinhada é rente embaixo, centrada é no meio da frente, e na medida livre você coloca quanto a caixa sobe da base da frente.")}
+      ${gcFieldRow("primeira", `<input inputmode="decimal" value="${esc(gc.firstGap ?? 5)}" oninput="gcSet('firstGap',this.value)"><div class="gc-unit">mm · folga da primeira gaveta</div>`, "primeira",
+        "Quanto a lateral da primeira gaveta sobe da base interna do móvel. É só a primeira, as outras seguem o passo das frentes. O padrão é 5 mm.")}
+      ${gcFieldRow("centro", `<input inputmode="decimal" value="${esc(gc.center)}" oninput="gcSet('center',this.value)"><div class="gc-unit">mm · centro da corrediça da base da gaveta</div>`, "centro",
+        "Da base da caixa da gaveta até o centro da corrediça, que é onde vai o furo. O padrão é 32 mm, que deixa 1 cm de folga embaixo da corrediça.")}
       <h2 class="sec" style="margin-top:14px">📏 Profundidade — frente embutida</h2>
-      <div class="grid2">
-        <div><label>Tamanho da corrediça</label>
-          <select onchange="gcSet('slideSizeId',this.value);render(true)">
+      ${gcFieldRow("corredica", `<select onchange="gcSet('slideSizeId',this.value);render(true)">
             ${gcSizes().map(x => `<option value="${esc(x.id)}" ${x.id === gcSize().id ? "selected" : ""}>${esc(x.cm)} cm</option>`).join("")}
-          </select></div>
-        <div><label>&nbsp;</label><button class="btn sec" onclick="gcSizesOpen()">⚙ Tamanhos e furos</button></div>
-      </div>
-      <div class="grid2">
-        <div><label>Espessura da frente (mm)</label><input inputmode="decimal" value="${esc(gc.frontThick ?? 15)}" oninput="gcSet('frontThick',this.value)"></div>
-        <div><label>Recuo da frente embutida (mm)</label><input inputmode="decimal" value="${esc(gc.frontRecess ?? 2)}" oninput="gcSet('frontRecess',this.value)"></div>
-      </div>
-      <p class="meta">A ponta da corrediça fica rente à frente da caixa da gaveta; a frente de 15 mm fecha embutida, recuada 2 mm da frente do móvel.</p>
+          </select>
+          <button class="btn sec small" style="margin-top:8px" onclick="gcSizesOpen()">⚙ Tamanhos e furos</button>
+          <div class="gc-unit">tamanho da corrediça</div>`, "corredica",
+        "O tamanho da corrediça que vai usar, tipo 35, 40, 45 cm. A ponta da frente dela fica rente à frente da caixa da gaveta. Os furos de cada tamanho ficam em “Tamanhos e furos”, medidos da ponta da frente da corrediça.")}
+      ${gcFieldRow("espessura", `<input inputmode="decimal" value="${esc(gc.frontThick ?? 15)}" oninput="gcSet('frontThick',this.value)"><div class="gc-unit">mm · espessura da frente</div>`, "espessura",
+        "A grossura do MDF da frente definitiva. O que a gente mais usa é 15 mm branco.")}
+      ${gcFieldRow("recuo", `<input inputmode="decimal" value="${esc(gc.frontRecess ?? 2)}" oninput="gcSet('frontRecess',this.value)"><div class="gc-unit">mm · recuo da frente embutida</div>`, "recuo",
+        "Quanto a frente fica pra dentro, recuada da frente do móvel, quando a gaveta fecha embutida. O padrão é 2 mm.")}
       ${gcEditSizes ? `<div class="card" style="margin-top:10px">
         <div class="title">Tamanhos de corrediça e furos</div>
         <p class="meta">Furos em mm, medidos da ponta da frente da corrediça, separados por vírgula. Ex.: 35, 99, 259, 388.</p>
