@@ -4,7 +4,7 @@
    Atualização: navegação é network-first (versão nova entra assim que há
    internet) com fallback para a cópia guardada; caches antigos são limpos. */
 "use strict";
-const VERSION = "joart-marcenaria-v20";
+const VERSION = "joart-marcenaria-v21";
 const SHELL = ["./", "./index.html", "./icon.svg", "./manifest.webmanifest"];
 
 self.addEventListener("install", (event) => {

@@ -1572,9 +1572,14 @@ function saveUsoPlan() {
    embaixo na gaveta, 1 cm de folga da base da gaveta até a parte de baixo da
    corrediça e centro a 3,2 cm da base (referência do furo exato). Frente
    definitiva entra depois; folga entre frentes de 3 mm. Correção do teste
-   dele no mesmo dia: a lateral da PRIMEIRA gaveta sobe 5 mm acima da base
-   interna do móvel (só a primeira; as demais seguem o passo das frentes).
-   Dois modos:
+   dele no mesmo dia: a lateral sobe 5 mm da base da frente. Em 25/12/2026,
+   com prova de oficina, ele mostrou que essa subida vale em TODA gaveta,
+   não só na primeira: só na primeira, o calço da 1ª pra 2ª saía 5 mm menor
+   (frente 200, folga 5, lateral 170: calço de 40 em vez de 45) e a frente
+   da segunda ficava rente na de baixo, sem espaço nenhum. Na base alinhada
+   a folga entra em todas, mantendo o passo frente + folga entre corrediças;
+   na centrada e na medida livre quem manda é a posição escolhida, sem somar
+   a folga por cima. Dois modos:
    furo a furo (centro de cada corrediça a partir da base interna do móvel)
    e gabaritos de madeira (calço do topo da lateral da gaveta de baixo até a
    parte de baixo da próxima corrediça). Gabaritos salvos ficam em
@@ -1592,9 +1597,12 @@ function saveUsoPlan() {
 const gcRound1 = n => Math.round((+n || 0) * 10) / 10;
 function gcCalc(cfg) {
   const vao = +cfg.vao || 0, gap = Math.max(0, +cfg.gap || 0), boxH = +cfg.boxH || 0;
-  /* Folga da primeira gaveta: a lateral dela sobe isso acima da base
-     interna do móvel (padrão 5 mm na tela; 0 volta ao comportamento
-     anterior). Só a primeira — as demais seguem o passo das frentes. */
+  /* Folga da lateral pra base da frente (campo firstGap, nome antigo nos
+     gabaritos salvos): a lateral não encosta na base da frente, sobe isso
+     em TODA gaveta no modo base alinhada (padrão 5 mm na tela; 0 volta ao
+     comportamento sem subida). É o que garante o espaço entre as frentes
+     e o passo constante entre as corrediças. Na centrada e na medida
+     livre a posição já define a subida, então a folga não soma por cima. */
   const firstGap = Math.max(0, +cfg.firstGap || 0);
   const center = +cfg.center > 0 ? +cfg.center : 32;
   /* Parte de baixo da corrediça: com o centro padrão de 32 mm fica a 10 mm
@@ -1604,8 +1612,8 @@ function gcCalc(cfg) {
   const rows = [], warnings = [];
   let frontBottom = 0;
   fronts.forEach((frontH, i) => {
-    const off = cfg.pos === "centrada" ? (frontH - boxH) / 2 : cfg.pos === "livre" ? (+cfg.offset || 0) : 0;
-    const boxBottom = frontBottom + off + (i === 0 ? firstGap : 0), boxTop = boxBottom + boxH;
+    const off = cfg.pos === "centrada" ? (frontH - boxH) / 2 : cfg.pos === "livre" ? (+cfg.offset || 0) : firstGap;
+    const boxBottom = frontBottom + off, boxTop = boxBottom + boxH;
     const slideBottom = boxBottom + bottomOff, slideCenter = boxBottom + center;
     const prev = rows[i - 1] || null;
     rows.push({
@@ -1810,7 +1818,7 @@ function gcCopyText() {
     const cfg = gcConfig(), res = gcCalc(cfg);
     lines.push("Altura interna do móvel " + gcFmt(cfg.vao, gc.unit) + " · " + cfg.fronts.length + " gaveta(s) · frente " + cfg.fronts.map(f => gcFmt(f, gc.unit)).join("/") +
       " · folga " + gcFmt(cfg.gap, gc.unit) + " · lateral da gaveta " + gcFmt(cfg.boxH, gc.unit) +
-      " · folga da 1ª gaveta " + gcFmt(cfg.firstGap, gc.unit));
+      (cfg.pos === "alinhada" ? " · folga da lateral pra base da frente " + gcFmt(cfg.firstGap, gc.unit) : ""));
     if (gc.mode === "furo") res.rows.forEach(r => lines.push("Gaveta " + r.n + ": furo a " + gcFmt(r.slideCenter, gc.unit) + " da base" + (r.holeGap === null ? "" : " (+" + gcFmt(r.holeGap, gc.unit) + " do anterior)")));
     else res.rows.forEach(r => lines.push(r.n === 1 ? "Apoio da 1ª: " + gcFmt(r.calco, gc.unit) : "Calço " + (r.n - 1) + "→" + r.n + ": " + gcFmt(r.calco, gc.unit)));
     res.warnings.forEach(w => lines.push((w.level === "err" ? "⛔ " : "⚠️ ") + w.text));
@@ -1847,7 +1855,7 @@ function gcSave() {
 }
 function gcLoad(id) {
   const p = gcSaved().find(x => x.id === id); if (!p) return;
-  /* Gabarito salvo antes da folga da 1ª gaveta existir assume o padrão 5. */
+  /* Gabarito salvo antes da folga da lateral existir assume o padrão 5. */
   gc = { ...gc, ...p, firstGap: p.firstGap ?? 5, fronts: [...(p.fronts || [])],
     slideSizeId: p.slideSizeId ?? "45", frontThick: p.frontThick ?? 15, frontRecess: p.frontRecess ?? 2 };
   gcRemember(); render();
@@ -1925,9 +1933,9 @@ function vGabarito() {
       ${gcFieldRow("posicao", `<div class="gc-seg">${seg(gc.pos, "alinhada", "Base alinhada", "gcPos")}${seg(gc.pos, "centrada", "Centrada", "gcPos")}${seg(gc.pos, "livre", "Medida livre", "gcPos")}</div>
         ${gc.pos === "livre" ? `<input inputmode="decimal" style="margin-top:8px" value="${esc(gc.offset)}" oninput="gcSet('offset',this.value)"><div class="gc-unit">mm · quanto a caixa sobe da base da frente</div>` : ""}
         <div class="gc-unit">caixa da gaveta em relação à frente</div>`, "posicao",
-        "É a caixa da gaveta em relação à frente da própria gaveta: se vai ficar rente embaixo, se vai deixar no meio da frente da gaveta ou se vai ter uma medida exata pra isso. Base alinhada é rente embaixo, centrada é no meio da frente, e na medida livre você coloca quanto a caixa sobe da base da frente.")}
-      ${gcFieldRow("primeira", `<input inputmode="decimal" value="${esc(gc.firstGap ?? 5)}" oninput="gcSet('firstGap',this.value)"><div class="gc-unit">mm · folga da primeira gaveta</div>`, "primeira",
-        "Quanto a lateral da primeira gaveta sobe da base interna do móvel. É só a primeira, as outras seguem o passo das frentes. O padrão é 5 mm.")}
+        "É a caixa da gaveta em relação à frente da própria gaveta: se vai ficar rente embaixo, se vai deixar no meio da frente da gaveta ou se vai ter uma medida exata pra isso. Base alinhada é rente embaixo, subindo só a folga da lateral pra base da frente; centrada é no meio da frente; e na medida livre você coloca quanto a caixa sobe da base da frente.")}
+      ${gc.pos === "alinhada" ? gcFieldRow("primeira", `<input inputmode="decimal" value="${esc(gc.firstGap ?? 5)}" oninput="gcSet('firstGap',this.value)"><div class="gc-unit">mm · folga da lateral pra base da frente</div>`, "primeira",
+        "A lateral da gaveta não encosta na base da frente: ela sobe essa folga em toda gaveta, não só na primeira. É isso que garante o espaço entre uma frente e outra — sem ela, o calço da segunda gaveta sai menor e a frente fica rente, sem espaço nenhum. O padrão é 5 mm.") : ""}
       ${gcFieldRow("centro", `<input inputmode="decimal" value="${esc(gc.center)}" oninput="gcSet('center',this.value)"><div class="gc-unit">mm · centro da corrediça da base da gaveta</div>`, "centro",
         "Da base da caixa da gaveta até o centro da corrediça, que é onde vai o furo. O padrão é 32 mm, que deixa 1 cm de folga embaixo da corrediça.")}
       <h2 class="sec" style="margin-top:14px">📏 Profundidade — frente embutida</h2>
